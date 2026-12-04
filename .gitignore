@@ -240,3 +240,8 @@ __pycache__/
 
 # macOS files
 .DS_Store
+
+.venv-*/
+*.sqlite3
+*.sqlite3-*
+data/historical/*.tmp

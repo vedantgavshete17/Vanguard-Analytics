@@ -1,0 +1,22 @@
+STOCKS = [
+    "RELIANCE",
+    "TCS",
+    "INFY",
+    "HDFCBANK",
+    "ICICIBANK",
+    "SBIN",
+    "ITC",
+    "LT",
+    "AXISBANK",
+    "WIPRO",
+    "MARUTI",
+    "SUNPHARMA",
+    "TITAN",
+    "NTPC",
+    "POWERGRID",
+    "HINDUNILVR",
+    "BAJFINANCE",
+    "TATASTEEL",
+    "ONGC",
+    "ADANIPORTS"
+]

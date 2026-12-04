@@ -1,4 +1,12 @@
-fastapi
-uvicorn
-sqlalchemy
-pydantic
+fastapi==0.165.0
+uvicorn==0.55.0
+SQLAlchemy==2.1.9
+pydantic==2.14.4
+python-dotenv==1.2.4
+numpy==2.5.5
+pandas==3.1.2
+yfinance==1.8.0
+tzdata==2026.6
+httpx==0.29.0
+pytest==9.2.0
+matplotlib==3.11.2

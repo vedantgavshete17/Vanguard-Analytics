@@ -1,46 +1,61 @@
+"""Local SQLite persistence for the single-user workspace."""
+
+import os
 from pathlib import Path
 
-from sqlalchemy import create_engine
-from sqlalchemy.orm import sessionmaker, declarative_base
+from dotenv import load_dotenv
+from sqlalchemy import (
+    Boolean, CheckConstraint, Column, Float, ForeignKey, Integer, MetaData,
+    String, Table, UniqueConstraint, create_engine, event,
+)
+from sqlalchemy.engine import URL
 
+ROOT = Path(__file__).resolve().parents[1]
+load_dotenv(ROOT / ".env")
+metadata = MetaData()
 
-# Locate the main project folder
-BASE_DIR = Path(__file__).resolve().parent.parent
-
-# Create the data folder if it does not exist
-DATA_DIR = BASE_DIR / "data"
-DATA_DIR.mkdir(exist_ok=True)
-
-# Database file location
-DATABASE_PATH = DATA_DIR / "vanguard.db"
-
-DATABASE_URL = f"sqlite:///{DATABASE_PATH}"
-
-
-# Create database connection
-engine = create_engine(
-    DATABASE_URL,
-    connect_args={"check_same_thread": False}
+watchlist = Table("watchlist", metadata, Column("symbol", String, primary_key=True))
+positions = Table(
+    "position", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("symbol", String, nullable=False),
+    Column("quantity", Float, nullable=False),
+    Column("average_cost", Float, nullable=False),
+    CheckConstraint("quantity > 0 AND average_cost > 0"),
+)
+alerts = Table(
+    "alert", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("symbol", String, nullable=False),
+    Column("direction", String, nullable=False),
+    Column("threshold", Float, nullable=False),
+    Column("active", Boolean, nullable=False, default=True),
+    Column("last_as_of", String),
+    Column("last_matched", Boolean),
+    CheckConstraint("direction IN ('above', 'below') AND threshold > 0"),
+    sqlite_autoincrement=True,
+)
+alert_events = Table(
+    "alert_event", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("alert_id", ForeignKey("alert.id", ondelete="CASCADE"), nullable=False),
+    Column("triggered_at", String, nullable=False),
+    Column("observed_as_of", String, nullable=False),
+    Column("observed_price", Float, nullable=False),
+    UniqueConstraint("alert_id", "observed_as_of"),
 )
 
 
-# Create database sessions
-SessionLocal = sessionmaker(
-    autocommit=False,
-    autoflush=False,
-    bind=engine
-)
+def make_engine(path):
+    engine = create_engine(URL.create("sqlite", database=str(path)))
+
+    @event.listens_for(engine, "connect")
+    def enable_foreign_keys(connection, _record):
+        connection.execute("PRAGMA foreign_keys = ON")
+
+    return engine
 
 
-# Base class for database models
-Base = declarative_base()
-
-
-# Database dependency
-def get_db():
-    db = SessionLocal()
-
-    try:
-        yield db
-    finally:
-        db.close()
+def default_engine():
+    path = os.getenv("VANGUARD_DB_PATH", "data/vanguard.sqlite3")
+    return make_engine(ROOT / path)

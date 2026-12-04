@@ -1,0 +1,21 @@
+rank,symbol,price,rsi,score,signal
+1,AXISBANK,1391.0,60.69,90,Strong Bullish
+2,TCS,2625.1,66.01,87,Strong Bullish
+3,SBIN,1135.7,63.39,85,Strong Bullish
+4,SUNPHARMA,1913.4,58.15,85,Strong Bullish
+5,HINDUNILVR,2176.0,72.14,83,Strong Bullish
+6,MARUTI,13880.0,67.97,83,Strong Bullish
+7,NTPC,327.35,56.67,82,Strong Bullish
+8,POWERGRID,271.55,58.98,82,Strong Bullish
+9,ICICIBANK,1646.0,63.57,81,Strong Bullish
+10,INFY,1176.7,58.96,81,Strong Bullish
+11,HDFCBANK,868.05,71.07,78,Strong Bullish
+12,ITC,308.25,70.37,78,Strong Bullish
+13,WIPRO,195.68,58.99,75,Strong Bullish
+14,LT,4132.4,57.23,73,Bullish
+15,RELIANCE,1369.1,62.65,69,Bullish
+16,ADANIPORTS,1867.6,49.65,65,Bullish
+17,BAJFINANCE,1086.0,54.97,59,Neutral
+18,ONGC,223.18,50.4,53,Neutral
+19,TITAN,4710.0,51.21,49,Neutral
+20,TATASTEEL,163.02,36.48,21,Strong Bearish
