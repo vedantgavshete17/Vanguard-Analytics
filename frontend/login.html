@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign in | Vanguard Analytics</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=account-auth">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="brand">Vanguard <span>Analytics</span></div>
+    <h1>Sign in</h1>
+    <p>Access your stock analytics workspace.</p>
+    <p class="login-message" role="alert">{{message}}</p>
+    <form method="post" action="/login">
+      <label>Email or setup username<input name="username" autocomplete="username" maxlength="254" required autofocus></label>
+      <label>Password<input name="password" type="password" autocomplete="current-password" maxlength="512" required></label>
+      <button type="submit">Sign in</button>
+    </form>
+    {{google}}
+  </main>
+</body>
+</html>

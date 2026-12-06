@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Vanguard Analytics</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=market-model">
+  <script src="/assets/app.js?v=market-model" defer></script>
+</head>
+<body>
+  <header class="workspace-header">
+    <a href="#market" class="brand">Vanguard <span>Analytics</span></a>
+    <button id="quick-open" type="button" aria-haspopup="dialog">Quick search</button>
+    <button id="sidebar-toggle" type="button" aria-label="Open workspace menu" aria-haspopup="dialog" aria-expanded="false" aria-controls="workspace-drawer"><span class="menu-icon" aria-hidden="true"></span></button>
+    <dialog id="workspace-drawer" aria-labelledby="drawer-title">
+      <div class="drawer-heading">
+        <h2 id="drawer-title">Workspace</h2>
+        <button id="drawer-close" type="button" aria-label="Close workspace menu">Close</button>
+      </div>
+      <nav id="workspace-nav" aria-label="Workspace">
+        <div class="drawer-group" aria-label="Analytics">
+          <a href="#market">Market</a>
+          <a href="#screener">Screener</a>
+          <a href="#watchlist">Watchlist</a>
+          <a href="#portfolio">Portfolio</a>
+          <a href="#alerts">Alerts</a>
+          <a href="#reports">Reports</a>
+        </div>
+        <div class="drawer-group drawer-account" aria-label="Account">
+          <a href="#profile">Profile</a>
+          <a href="#settings">Settings</a>
+          <form class="drawer-logout" action="/logout" method="post"><button type="submit">Sign out</button></form>
+        </div>
+      </nav>
+    </dialog>
+  </header>
+  <dialog id="quick-search" aria-labelledby="quick-title">
+    <div class="quick-heading"><h2 id="quick-title">Find a stock or page</h2><button id="quick-close" type="button" aria-label="Close quick search">Close</button></div>
+    <label class="search-field">Search<input id="quick-input" type="search" autocomplete="off" placeholder="Try TCS or Alerts"></label>
+    <div id="quick-results"></div>
+  </dialog>
+  <main>
+    <div class="intro"><div><h1>NSE market overview</h1><p>Daily prices in INR · Cached market data</p></div><button id="reload">Reload cached data</button>
+      <dl id="market-stats" class="market-stats" aria-label="Cached market summary" hidden></dl>
+    </div>
+    <section id="market" aria-labelledby="market-title">
+      <div class="section-heading"><h2 id="market-title">Market history</h2>
+        <div class="controls">
+          <label>Symbol<select id="history-symbol" class="symbol"></select></label>
+          <label>Period<select id="history-period"><option value="1mo">1 month</option><option value="3mo" selected>3 months</option><option value="6mo">6 months</option><option value="1y">1 year</option><option value="2y">2 years</option><option value="max">All cached</option></select></label>
+        </div>
+      </div>
+      <div class="market-layout">
+        <div class="market-chart">
+          <div id="history-view" aria-live="polite">Loading history…</div>
+          <details><summary>Model outlook and validation</summary><div id="model-view" aria-live="polite"></div></details>
+        </div>
+        <aside class="market-quotes" aria-labelledby="quotes-title">
+          <h3 id="quotes-title">NSE quotes</h3>
+          <label class="search-field">Filter quotes<input id="quote-filter" type="search" autocomplete="off" placeholder="Symbol or company"></label>
+          <div id="quotes" class="quotes" aria-live="polite">Loading quotes&hellip;</div>
+        </aside>
+      </div>
+    </section>
+    <section hidden id="screener" aria-labelledby="screener-title"><h2 id="screener-title">Technical screener</h2><div class="controls screener-controls">
+        <label>Find a symbol<input id="rank-filter" type="search" autocomplete="off"></label>
+        <label>Signal<select id="rank-signal"><option value="">All signals</option></select></label>
+        <label>Sort by<select id="rank-sort"><option value="rank">Highest rank</option><option value="symbol">Symbol A–Z</option></select></label>
+      </div><div id="rankings" aria-live="polite">Loading rankings…</div></section>
+    <section hidden id="watchlist" aria-labelledby="watchlist-title">
+      <h2 id="watchlist-title">Watchlist</h2>
+      <form id="watch-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><button>Add symbol</button><output></output></form>
+      <div id="watch-rows" aria-live="polite">Loading watchlist…</div>
+    </section>
+    <section hidden id="portfolio" aria-labelledby="portfolio-title">
+      <h2 id="portfolio-title">Simulated portfolio</h2>
+      <form id="portfolio-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><label>Quantity<input name="quantity" type="number" step="any" required></label><label>Average cost (INR)<input name="average_cost" type="number" step="any" required></label><button>Add position</button><output></output></form>
+      <div id="position-rows" aria-live="polite">Loading positions…</div>
+    </section>
+    <section hidden id="alerts" aria-labelledby="alerts-title">
+      <h2 id="alerts-title">Price alerts</h2>
+      <form id="alert-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><label>Direction<select name="direction"><option value="above">At or above</option><option value="below">At or below</option></select></label><label>Threshold (INR)<input name="threshold" type="number" step="any" required></label><button>Add alert</button><output></output></form>
+      <button id="evaluate">Evaluate cached closes</button>
+      <div id="alert-rows" aria-live="polite">Loading alerts…</div>
+      <details>
+        <summary>Zerodha Kite stop-loss alerts</summary>
+        <form id="kite-connect">
+          <label>Workspace control token<input name="token" type="password" autocomplete="off" required></label>
+          <button>Load Kite alerts</button>
+        </form>
+        <p id="kite-status" role="status"></p>
+        <div id="kite-panel" hidden>
+          <form id="kite-rule">
+            <label>Symbol<select class="symbol" name="symbol" required></select></label>
+            <label>Product<select name="product"><option value="MIS">Intraday (MIS)</option><option value="CNC">Delivery (CNC)</option></select></label>
+            <label>Position<select name="side"><option value="long">Long</option><option value="short">Short</option></select></label>
+            <label>Price alert<select name="direction"><option value="below">At or below</option><option value="above">At or above</option></select></label>
+            <label>Alert price (INR)<input name="threshold" type="number" min="0.01" step="any" required></label>
+            <label>Countdown (seconds)<input name="delay_seconds" type="number" min="5" max="3600" required></label>
+            <label>Quantity<input name="quantity" type="number" min="1" required></label>
+            <label>Stop trigger (INR)<input name="stop_price" type="number" min="0.01" step="any" required></label>
+            <label>Order limit (INR)<input name="limit_price" type="number" min="0.01" step="any" required></label>
+            <button>Arm stop-loss rule</button>
+          </form>
+          <div id="kite-rows"></div>
+        </div>
+      </details>
+    </section>
+    <section hidden id="reports" aria-labelledby="reports-title"><h2 id="reports-title">Workspace report</h2><div id="report-rows" aria-live="polite">Loading report…</div></section>
+    <section hidden id="profile" aria-labelledby="profile-title">
+      <div class="section-heading"><h2 id="profile-title">Profile</h2><a href="/account/sign-in">Sign-in settings</a></div>
+      <div class="profile-summary">
+        <span id="profile-initials" class="profile-initials" aria-hidden="true"></span>
+        <div>
+          <h3 id="profile-name">Your workspace profile</h3>
+          <p id="profile-description" hidden></p>
+        </div>
+      </div>
+      <p class="profile-note">These details are saved in this browser.</p>
+      <form id="profile-form">
+        <div class="profile-fields">
+          <label>Display name<input name="display_name" maxlength="60" autocomplete="nickname" required></label>
+          <label>Email (optional)<input name="email" type="email" maxlength="254" autocomplete="email"></label>
+          <label>Market focus<select name="focus">
+            <option value="">Select a focus</option>
+            <option value="research">Market research</option>
+            <option value="intraday">Intraday trading</option>
+            <option value="delivery">Delivery investing</option>
+            <option value="both">Intraday and delivery</option>
+          </select></label>
+          <label>Experience<select name="experience">
+            <option value="">Select experience</option>
+            <option value="learning">Learning</option>
+            <option value="intermediate">Intermediate</option>
+            <option value="experienced">Experienced</option>
+          </select></label>
+        </div>
+        <div class="profile-actions"><button>Save profile</button><output role="status"></output></div>
+      </form>
+    </section>
+    <section hidden id="settings" aria-labelledby="settings-title">
+      <h2 id="settings-title">Settings</h2>
+      <p class="profile-note">Workspace preferences are saved in this browser.</p>
+      <div class="settings-panel">
+        <section class="settings-card" aria-labelledby="display-settings-title">
+          <h3 id="display-settings-title">Workspace preferences</h3>
+          <form id="settings-form">
+            <div class="profile-fields">
+              <label>Default landing page<select name="landing_page">
+                <option value="market">Market</option>
+                <option value="screener">Technical Screener</option>
+                <option value="watchlist">Watchlist</option>
+                <option value="portfolio">Portfolio</option>
+                <option value="alerts">Alerts</option>
+                <option value="reports">Reports</option>
+              </select></label>
+              <label>Default chart period<select name="chart_period"></select></label>
+              <label>Table density<select name="table_density">
+                <option value="comfortable">Comfortable</option>
+                <option value="compact">Compact</option>
+              </select></label>
+            </div>
+            <div class="profile-actions"><button>Save settings</button><output role="status"></output></div>
+          </form>
+        </section>
+        <section class="settings-card" aria-labelledby="security-settings-title">
+          <h3 id="security-settings-title">Account security</h3>
+          <p>Manage your sign-in email, password, and authenticator MFA.</p>
+          <a href="/account/sign-in">Manage sign-in settings</a>
+        </section>
+      </div>
+    </section>
+  </main>
+</body>
+</html>
