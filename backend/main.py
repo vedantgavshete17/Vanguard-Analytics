@@ -1,0 +1,273 @@
+"""Local JSON API and same-origin dashboard."""
+
+import asyncio
+import os
+from contextlib import asynccontextmanager
+from datetime import datetime, timezone
+from decimal import Decimal
+from typing import Literal
+
+from fastapi import FastAPI, HTTPException
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import delete, insert, select, update
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+
+from backend.database import ROOT, alert_events, alerts, default_engine, metadata, positions, watchlist
+from backend.kite_stop_loss import kite_router, kite_settings, run_worker
+from backend.login import install_login
+from backend.paper_trading import trade_router
+from backend.schemas import (
+    AlertInput, HistoryResponse, PositionInput, Quote, ScreenerRow, SymbolInput,
+)
+from market_data import STOCKS, get_all_quotes, get_history, get_stock_quote
+from ml_engine.prediction import evaluate_direction
+from ml_engine.ranking import rank_stocks
+
+Period = Literal["1mo", "3mo", "6mo", "1y", "2y", "max"]
+
+
+def now():
+    return datetime.now(timezone.utc).isoformat()
+
+
+def supported_symbol(value):
+    symbol = value.strip().upper()
+    if symbol not in STOCKS:
+        raise HTTPException(404, "Unknown NSE symbol")
+    return symbol
+
+
+def quote_or_none(symbol):
+    try:
+        return get_stock_quote(symbol)
+    except FileNotFoundError:
+        return None
+
+
+def portfolio_rows(connection):
+    result = []
+    quotes = {}
+    for row in connection.execute(select(positions).order_by(positions.c.id)).mappings():
+        symbol = row["symbol"]
+        if symbol not in quotes:
+            quotes[symbol] = quote_or_none(symbol)
+        quote = quotes[symbol]
+        quantity = Decimal(str(row["quantity"]))
+        cost = quantity * Decimal(str(row["average_cost"]))
+        market_value = quantity * Decimal(str(quote["price"])) if quote else None
+        result.append({
+            **row, "quote": quote, "currency": "INR", "cost_basis": float(cost),
+            "market_value": float(market_value) if quote else None,
+            "unrealized_pl": float(market_value - cost) if quote else None,
+        })
+    return result
+
+
+def evaluate_alerts(engine, quote_source=quote_or_none):
+    with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        active_alerts = connection.execute(select(alerts).where(alerts.c.active)).mappings().all()
+        quotes = {}
+        for alert in active_alerts:
+            symbol = alert["symbol"]
+            if symbol not in quotes:
+                quotes[symbol] = quote_source(symbol)
+            quote = quotes[symbol]
+            if quote is None or (alert["last_as_of"] and quote["as_of"] <= alert["last_as_of"]):
+                continue
+            price = quote["price"]
+            matched = price >= alert["threshold"] if alert["direction"] == "above" else price <= alert["threshold"]
+            if matched and not alert["last_matched"]:
+                connection.execute(insert(alert_events).values(
+                    alert_id=alert["id"], triggered_at=now(),
+                    observed_as_of=quote["as_of"], observed_price=price,
+                ))
+            connection.execute(update(alerts).where(alerts.c.id == alert["id"]).values(
+                last_as_of=quote["as_of"], last_matched=matched,
+            ))
+
+
+def screener_results():
+    rows = rank_stocks()
+    if not rows:
+        raise HTTPException(503, "No eligible stock history in cache")
+    return [{
+        **row, "as_of": row["analysis_date"], "components": row["score_breakdown"],
+        "status": "ok", "is_stale": True,
+    } for row in rows]
+
+
+def create_app(engine=None, alert_quote=quote_or_none):
+    engine = default_engine() if engine is None else engine
+
+    kite, kite_access, kite_live = kite_settings()
+
+    @asynccontextmanager
+    async def lifespan(_app):
+        metadata.create_all(engine)
+        stop = asyncio.Event()
+        worker = asyncio.create_task(run_worker(engine, kite, kite_live, stop)) if kite else None
+        try:
+            yield
+        finally:
+            if worker:
+                stop.set()
+                await worker
+                kite.client.close()
+
+    app = FastAPI(title="Vanguard Analytics", version="0.1.0", lifespan=lifespan)
+    app.include_router(kite_router(engine, kite_access, kite.account if kite else None, kite_live))
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid_request(_request, error):
+        return JSONResponse(status_code=422, content={"detail": [
+            {"loc": item["loc"], "msg": item["msg"], "type": item["type"]}
+            for item in error.errors()
+        ]})
+
+    origin = os.getenv("VANGUARD_FRONTEND_ORIGIN")
+    if origin:
+        app.add_middleware(
+            CORSMiddleware, allow_origins=[origin],
+            allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"],
+        )
+
+    app.include_router(trade_router(engine))
+    install_login(app, engine)
+
+    @app.get("/api/health")
+    def health():
+        return {"status": "ok"}
+
+    @app.get("/api/universe")
+    def universe():
+        return STOCKS
+
+    @app.get("/api/stocks", response_model=list[Quote])
+    def stocks():
+        quotes = get_all_quotes()
+        if all(quote["price"] is None for quote in quotes):
+            raise HTTPException(503, "No stock quotes in cache")
+        return quotes
+
+    @app.get("/api/stocks/{symbol}", response_model=Quote)
+    def stock(symbol: str):
+        quote = quote_or_none(supported_symbol(symbol))
+        if quote is None:
+            raise HTTPException(503, "Stock quote unavailable")
+        return quote
+
+    @app.get("/api/stocks/{symbol}/history", response_model=HistoryResponse)
+    def history(symbol: str, period: Period = "max"):
+        symbol = supported_symbol(symbol)
+        try:
+            rows = get_history(symbol, period)
+        except FileNotFoundError as error:
+            raise HTTPException(503, "Historical data unavailable") from error
+        rows["date"] = rows["date"].dt.strftime("%Y-%m-%d")
+        return {
+            "symbol": symbol, "currency": "INR", "source": "synthetic_history_cache",
+            "as_of": rows["date"].iloc[-1], "is_stale": True,
+            "records": [{"symbol": symbol, **row} for row in rows.to_dict("records")],
+        }
+
+    @app.get("/api/stocks/{symbol}/model")
+    def model(symbol: str):
+        symbol = supported_symbol(symbol)
+        try:
+            rows = get_history(symbol)
+        except FileNotFoundError:
+            return {"symbol": symbol, "status": "unavailable", "reason": "Cached history is unavailable."}
+        return {"symbol": symbol, **evaluate_direction(rows)}
+
+    @app.get("/api/screener", response_model=list[ScreenerRow])
+    def screener():
+        return screener_results()
+
+    @app.get("/api/watchlist")
+    def list_watchlist():
+        with engine.connect() as connection:
+            return [dict(row) for row in connection.execute(select(watchlist).order_by(watchlist.c.symbol)).mappings()]
+
+    @app.post("/api/watchlist", status_code=201)
+    def add_watchlist(body: SymbolInput):
+        with engine.begin() as connection:
+            result = connection.execute(sqlite_insert(watchlist).values(symbol=body.symbol).on_conflict_do_nothing())
+            if not result.rowcount:
+                raise HTTPException(409, "Symbol is already on the watchlist")
+        return body
+
+    def remove(table, predicate):
+        with engine.begin() as connection:
+            if not connection.execute(delete(table).where(predicate)).rowcount:
+                raise HTTPException(404, "Resource not found")
+        return {"removed": True}
+
+    @app.delete("/api/watchlist/{symbol}")
+    def remove_watchlist(symbol: str):
+        return remove(watchlist, watchlist.c.symbol == supported_symbol(symbol))
+
+    @app.get("/api/portfolio")
+    def portfolio():
+        with engine.connect() as connection:
+            return portfolio_rows(connection)
+
+    @app.post("/api/portfolio", status_code=201)
+    def add_position(body: PositionInput):
+        with engine.begin() as connection:
+            row_id = connection.execute(insert(positions).values(**body.model_dump())).inserted_primary_key[0]
+        return {"id": row_id, **body.model_dump()}
+
+    @app.delete("/api/portfolio/{id}")
+    def remove_position(id: int):
+        return remove(positions, positions.c.id == id)
+
+    @app.get("/api/alerts")
+    def list_alerts():
+        with engine.connect() as connection:
+            rows = [dict(row) for row in connection.execute(select(alerts).order_by(alerts.c.id)).mappings()]
+            events = [dict(row) for row in connection.execute(select(alert_events).order_by(alert_events.c.id.desc())).mappings()]
+        return {"alerts": rows, "events": events}
+
+    @app.post("/api/alerts", status_code=201)
+    def add_alert(body: AlertInput):
+        with engine.begin() as connection:
+            row_id = connection.execute(insert(alerts).values(**body.model_dump())).inserted_primary_key[0]
+        return {"id": row_id, **body.model_dump(), "active": True}
+
+    @app.post("/api/alerts/evaluate")
+    def evaluate():
+        evaluate_alerts(engine, alert_quote)
+        return list_alerts()
+
+    @app.delete("/api/alerts/{id}")
+    def remove_alert(id: int):
+        return remove(alerts, alerts.c.id == id)
+
+    @app.get("/api/reports")
+    def reports():
+        holdings = portfolio()
+        ranked = rank_stocks()
+        valued = [row for row in holdings if row["market_value"] is not None]
+        return {
+            "generated_at": now(), "currency": "INR", "simulated": True,
+            "position_count": len(holdings), "valued_positions": len(valued),
+            "cost_basis": sum(row["cost_basis"] for row in holdings),
+            "market_value": sum(row["market_value"] for row in valued) if valued or not holdings else None,
+            "unrealized_pl": sum(row["unrealized_pl"] for row in valued) if valued or not holdings else None,
+            "ranked_count": len(ranked), "top_ranked": ranked[:5],
+            "is_stale": True,
+        }
+
+    @app.get("/", include_in_schema=False)
+    def dashboard():
+        return FileResponse(ROOT / "frontend" / "index.html")
+
+    app.mount("/assets", StaticFiles(directory=ROOT / "frontend", check_dir=False), name="assets")
+    return app
+
+
+app = create_app()

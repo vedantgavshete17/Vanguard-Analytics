@@ -1,0 +1,11 @@
+services:
+  - type: web
+    name: vanguard-analytics-conference-demo
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: python demo_app.py
+    healthCheckPath: /login
+    envVars:
+      - key: VANGUARD_DEMO_PASSWORD
+        sync: false

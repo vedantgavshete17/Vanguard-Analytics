@@ -1,0 +1,37 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Sign-in settings | Vanguard Analytics</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=account-auth">
+</head>
+<body class="login-page">
+  <main class="login-card account-card">
+    <a class="brand" href="/#profile">Vanguard <span>Analytics</span></a>
+    <h1>Sign-in settings</h1>
+    <p class="login-message" role="status">{{message}}</p>
+    <section aria-labelledby="email-sign-in">
+      <h2 id="email-sign-in">Email and password</h2>
+      <p>Use any email address as your workspace sign-in. Your new password replaces the setup password.</p>
+      <form method="post" action="/account/sign-in">
+        <label>Email<input name="email" type="email" maxlength="254" autocomplete="username" value="{{email}}" required></label>
+        <label>Current password<input name="current_password" type="password" maxlength="512" autocomplete="current-password" required></label>
+        <label>New password<input name="password" type="password" minlength="12" maxlength="512" autocomplete="new-password" required></label>
+        <label>Confirm new password<input name="confirm" type="password" minlength="12" maxlength="512" autocomplete="new-password" required></label>
+        <button name="action" value="save">Save email and password</button>
+      </form>
+    </section>
+    <section aria-labelledby="mfa-settings">
+      <h2 id="mfa-settings">Authenticator MFA</h2>
+      <p>Status {{mfa_status}}. When enabled, both email and Google sign-in require an authenticator code.</p>
+      <form method="post" action="/account/sign-in">
+        <label>Current password<input name="current_password" type="password" maxlength="512" autocomplete="current-password" required></label>
+        {{mfa_fields}}
+      </form>
+    </section>
+    <p>Google sign-in · {{google_status}}</p>
+    <a href="/#profile">Back to Profile</a>
+  </main>
+</body>
+</html>

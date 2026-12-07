@@ -1,0 +1,852 @@
+const byId = (id) => document.getElementById(id);
+const moneyFormatter = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
+const money = (value) => value == null ? "Unavailable" : moneyFormatter.format(value);
+const percent = (value) => value == null ? "Unavailable" : (value * 100).toFixed(1) + "%";
+
+function element(tag, contents, className) {
+  const node = document.createElement(tag);
+  if (contents != null) node.textContent = contents;
+  if (className) node.className = className;
+  return node;
+}
+
+async function api(path, method = "GET", payload, token) {
+  const options = { method };
+  if (payload !== undefined) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify(payload);
+  }
+  if (token) options.headers = { ...options.headers, Authorization: "Bearer " + token };
+  const response = await fetch("/api" + path, options);
+  const data = await response.json();
+  if (response.status === 401 && data.detail === "Sign in to continue") {
+    location.replace("/login");
+    throw new Error(data.detail);
+  }
+  if (!response.ok) {
+    const detail = Array.isArray(data.detail)
+      ? data.detail.map((item) => item.loc.at(-1) + " · " + item.msg).join(". ")
+      : data.detail;
+    throw new Error(detail || "Request failed (" + response.status + ")");
+  }
+  return data;
+}
+
+const activeLoads = new Map();
+
+async function render(id, load) {
+  const target = byId(id);
+  const chart = target.querySelector("canvas");
+  if (chart) chartObserver.unobserve(chart);
+  const token = Symbol();
+  activeLoads.set(id, token);
+  target.textContent = "Loading…";
+  try {
+    const nodes = await load();
+    if (activeLoads.get(id) === token) {
+      target.replaceChildren(...nodes);
+      const chart = target.querySelector("canvas");
+      if (chart) chartObserver.observe(chart);
+    }
+  } catch (error) {
+    if (activeLoads.get(id) === token) {
+      target.replaceChildren(element("p", error.message, "error"));
+    }
+  }
+}
+
+function table(headers, rows, emptyDescription) {
+  if (!rows.length) return element("p", emptyDescription);
+  const wrapper = element("div", null, "table-wrap");
+  const result = element("table");
+  const header = result.createTHead().insertRow();
+  for (const label of headers) {
+    const cell = element("th", label);
+    cell.scope = "col";
+    header.append(cell);
+  }
+  const body = result.createTBody();
+  for (const values of rows) {
+    const row = body.insertRow();
+    for (const value of values) {
+      const cell = row.insertCell();
+      if (value instanceof Node) cell.append(value);
+      else cell.textContent = value ?? "Unavailable";
+    }
+  }
+  wrapper.append(result);
+  return wrapper;
+}
+
+function removeButton(path, reload, label) {
+  const button = element("button", "Remove");
+  button.setAttribute("aria-label", "Remove " + label);
+  button.addEventListener("click", async () => {
+    button.disabled = true;
+    try {
+      await api(path, "DELETE");
+      await reload();
+    } catch (error) {
+      button.after(element("p", error.message, "error"));
+      button.disabled = false;
+    }
+  });
+  return button;
+}
+
+function historyChart(rows) {
+  const figure = element("figure", null, "chart");
+  const caption = element("figcaption");
+  const canvas = element("canvas");
+  canvas.tabIndex = 0;
+  canvas.setAttribute("aria-label", "Daily adjusted closes. Use the left and right arrow keys to browse sessions.");
+  figure.append(caption, canvas);
+
+  const prices = rows.map((row) => row.close);
+  const low = Math.min(...prices);
+  const high = Math.max(...prices);
+  const spread = high - low || Math.max(high * 0.01, 1);
+  const bottomPrice = low - spread * 0.08;
+  const priceRange = spread * 1.16;
+  const ticks = Array.from({ length: 5 }, (_, index) => bottomPrice + priceRange * index / 4);
+  const axisFont = "600 12px system-ui";
+  let selected = rows.length - 1;
+  let plotLeft = 0;
+  let plotRight = 0;
+
+  function plot() {
+    const {width, height} = canvas.getBoundingClientRect();
+    if (!width || !height) return;
+    const ratio = window.devicePixelRatio || 1;
+    const pixelWidth = Math.round(width * ratio);
+    const pixelHeight = Math.round(height * ratio);
+    if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+    if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+    const context = canvas.getContext("2d");
+    context.setTransform(ratio, 0, 0, ratio, 0, 0);
+    context.clearRect(0, 0, width, height);
+    context.font = axisFont;
+    const left = Math.ceil(Math.max(...ticks.map((price) => context.measureText(money(price)).width))) + 24;
+    const right = width - 20;
+    if (right <= left) return;
+    plotLeft = left;
+    plotRight = right;
+    const top = 20;
+    const bottom = height - 40;
+    const x = (index) => left + (right - left) * index / Math.max(1, rows.length - 1);
+    const y = (price) => bottom - (bottom - top) * (price - bottomPrice) / priceRange;
+
+    context.fillStyle = "#293e59";
+    context.strokeStyle = "#7290ae55";
+    context.lineWidth = 1;
+    context.textAlign = "right";
+    context.textBaseline = "middle";
+    for (const price of ticks) {
+      const level = y(price);
+      context.fillText(money(price), left - 10, level);
+      context.beginPath();
+      context.moveTo(left, level);
+      context.lineTo(right, level);
+      context.stroke();
+    }
+    const dateY = height - 15;
+    const firstDate = rows[0].date;
+    const lastDate = rows.at(-1).date;
+    const dateWidth = context.measureText(firstDate).width + context.measureText(lastDate).width;
+    const dateStart = right - left >= dateWidth + 12 ? left : 12;
+    context.textAlign = "left";
+    context.fillText(firstDate, dateStart, dateY);
+    if (rows.length > 6 && right - left > 280) {
+      const middle = Math.floor(rows.length / 2);
+      context.textAlign = "center";
+      context.fillText(rows[middle].date, x(middle), dateY);
+    }
+    if (rows.length > 1) {
+      context.textAlign = "right";
+      context.fillText(lastDate, right, dateY);
+    }
+    const area = context.createLinearGradient(0, top, 0, bottom);
+    area.addColorStop(0, "#18a89255");
+    area.addColorStop(.52, "#5488dc38");
+    area.addColorStop(1, "#ab55940d");
+    const gradient = context.createLinearGradient(left, 0, right, 0);
+    gradient.addColorStop(0, "#007766");
+    gradient.addColorStop(.55, "#235fbd");
+    gradient.addColorStop(1, "#773bb3");
+    context.beginPath();
+    context.moveTo(x(0), y(prices[0]));
+    for (let index = 1; index < prices.length; index += 1) context.lineTo(x(index), y(prices[index]));
+    context.strokeStyle = gradient;
+    context.lineWidth = 3;
+    context.stroke();
+    context.lineTo(x(prices.length - 1), bottom);
+    context.lineTo(left, bottom);
+    context.closePath();
+    context.fillStyle = area;
+    context.fill();
+
+    const markerX = x(selected);
+    const markerY = y(prices[selected]);
+    context.beginPath();
+    context.moveTo(markerX, top);
+    context.lineTo(markerX, bottom);
+    context.strokeStyle = "#516c91b3";
+    context.lineWidth = 1;
+    context.stroke();
+    context.beginPath();
+    context.arc(markerX, markerY, 4.5, 0, Math.PI * 2);
+    context.fillStyle = "#f6b643";
+    context.fill();
+    context.strokeStyle = "#172b43";
+    context.lineWidth = 2;
+    context.stroke();
+  }
+
+  function show(index) {
+    selected = Math.min(rows.length - 1, Math.max(0, index));
+    caption.textContent = rows[selected].date + " / " + money(prices[selected]);
+    plot();
+  }
+  for (const eventName of ["pointermove", "pointerdown"]) {
+    canvas.addEventListener(eventName, (event) => {
+      const rect = canvas.getBoundingClientRect();
+      if (plotRight > plotLeft) {
+        const fraction = (event.clientX - rect.left - plotLeft) / (plotRight - plotLeft);
+        show(Math.round(fraction * (rows.length - 1)));
+      }
+    });
+  }
+  canvas.addEventListener("keydown", (event) => {
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const index = {ArrowLeft: selected - 1, ArrowRight: selected + 1, Home: 0, End: rows.length - 1};
+    show(index[event.key]);
+  });
+  canvas.redraw = plot;
+  show(selected);
+  return figure;
+}
+
+const chartObserver = new ResizeObserver((entries) => {
+  for (const {target} of entries) target.redraw();
+});
+
+function selectQuote(symbol) {
+  for (const quote of byId("quotes").querySelectorAll("[data-symbol]")) {
+    quote.setAttribute("aria-pressed", String(quote.dataset.symbol === symbol));
+  }
+}
+
+function loadHistory() {
+  const symbol = byId("history-symbol").value;
+  if (!symbol) {
+    for (const id of ["history-view", "model-view"]) {
+      activeLoads.delete(id);
+      byId(id).textContent = "Select a symbol to view its data.";
+    }
+    return;
+  }
+  selectQuote(symbol);
+  const period = byId("history-period").value;
+  return Promise.all([
+    render("history-view", async () => {
+      const data = await api("/stocks/" + symbol + "/history?period=" + period);
+      if (!data.records.length) return [element("p", "No historical sessions in this period.")];
+      const details = element("details");
+      details.append(element("summary", "View OHLCV records"));
+      details.append(table(["Date", "Open", "High", "Low", "Close", "Volume"],
+        data.records.slice().reverse().map((row) => [
+          row.date, money(row.open), money(row.high), money(row.low), money(row.close), row.volume.toLocaleString("en-IN"),
+        ]), "No historical sessions."));
+      return [element("p", symbol + " · Synthetic prices through " + data.as_of), historyChart(data.records), details];
+    }),
+    render("model-view", async () => {
+      const data = await api("/stocks/" + symbol + "/model");
+      if (data.status !== "ok") return [element("p", "Model unavailable. " + data.reason)];
+      const forecast = data.forecast;
+      const outlook = forecast ? [
+        element("p", "Next-session estimate: " + (forecast.direction === "up" ? "Higher close" : "Flat or lower close"), "model-outlook"),
+        element("p", "For the trading session after " + forecast.as_of + " (cached data)."),
+      ] : [];
+      return [...outlook, element("p", "Historical directional accuracy " + percent(data.accuracy)
+        + " · Training-majority baseline " + percent(data.baseline_accuracy)),
+      element("p", data.test_samples + " held-out sessions, " + data.test_start + " to " + data.test_end + ".")];
+    }),
+  ]);
+}
+
+function openStock(symbol) {
+  const select = byId("history-symbol");
+  select.value = symbol;
+  if (location.hash !== "#market") location.hash = "#market";
+  void loadHistory();
+}
+
+let screenerRows = [];
+
+function showRankings(rows) {
+  const query = byId("rank-filter").value.trim().toUpperCase();
+  const signal = byId("rank-signal").value;
+  const filtered = rows.filter((row) => row.symbol.includes(query) && (!signal || row.signal === signal));
+  if (byId("rank-sort").value === "symbol") {
+    filtered.sort((a, b) => a.symbol.localeCompare(b.symbol));
+  }
+  return table(["Rank", "Symbol", "Score", "Signal", "Components", "Cached as of"],
+    filtered.map((row) => {
+      const stock = element("button", row.symbol, "stock-link");
+      stock.type = "button";
+      stock.addEventListener("click", () => openStock(row.symbol));
+      const signalLabel = row.signal ?? "Unavailable";
+      const signalStyle = signalLabel.toLowerCase().split(" ").at(-1);
+      return [row.rank, stock, row.score, element("span", signalLabel, "signal " + signalStyle),
+        Object.entries(row.components).map(([label, points]) => label + " · " + points).join(" · "), row.as_of];
+    }), "No stocks match these filters.");
+}
+
+function loadScreener() {
+  return render("rankings", async () => {
+    screenerRows = await api("/screener");
+    const signal = byId("rank-signal");
+    const previous = signal.value;
+    const labels = [...new Set(screenerRows.map((row) => row.signal).filter(Boolean))].sort();
+    signal.replaceChildren(new Option("All signals", ""), ...labels.map((label) => new Option(label)));
+    if (labels.includes(previous)) signal.value = previous;
+    return [showRankings(screenerRows)];
+  });
+}
+
+function loadWatchlist() {
+  return render("watch-rows", async () => {
+    const rows = await api("/watchlist");
+    return [table(["Symbol", "Action"], rows.map(({symbol}) =>
+      [symbol, removeButton("/watchlist/" + symbol, loadWatchlist, symbol)]), "Your watchlist is empty.")];
+  });
+}
+
+function loadPortfolio() {
+  return render("position-rows", async () => {
+    const rows = await api("/portfolio");
+    return [table(["Symbol", "Quantity", "Average cost", "Market value", "Unrealized P/L", "Cached as of", "Action"],
+      rows.map((row) => [row.symbol, row.quantity, money(row.average_cost), money(row.market_value),
+        money(row.unrealized_pl), row.quote?.as_of, removeButton("/portfolio/" + row.id, reloadHoldings, row.symbol + " position")]),
+      "No simulated positions.")];
+  });
+}
+
+function loadPaperTrades() {
+  return render("trade-rows", async () => {
+    const trades = await api("/portfolio/trades");
+    return [table(["Stock", "Side", "Shares", "Simulated price", "Price date", "Realized P/L"],
+      trades.map((trade) => [trade.symbol, trade.side === "buy" ? "Buy" : "Sell", trade.quantity,
+        money(trade.price), trade.as_of, trade.realized_pl == null ? "—" : money(trade.realized_pl)]),
+      "No simulated trades yet.")];
+  });
+}
+
+let latestAlertEvents;
+
+function loadAlerts(snapshot) {
+  return render("alert-rows", async () => {
+    const data = snapshot ?? await api("/alerts");
+    latestAlertEvents = data.events[0]?.id ?? null;
+    const symbols = new Map(data.alerts.map((alert) => [alert.id, alert.symbol]));
+    return [table(["Symbol", "Direction", "Threshold", "Last evaluated", "Action"],
+      data.alerts.map((row) => [row.symbol, row.direction, money(row.threshold), row.last_as_of ?? "Pending",
+        removeButton("/alerts/" + row.id, loadAlerts, row.symbol + " alert")]), "No price alerts configured."),
+    element("h3", "Alert events"),
+    table(["Symbol", "Observed price", "Quote time", "Recorded at"], data.events.map((event) =>
+      [symbols.get(event.alert_id), money(event.observed_price), new Date(event.observed_as_of).toLocaleTimeString(),
+        new Date(event.triggered_at).toLocaleString()]), "No alert events.")];
+  });
+}
+
+function loadReports() {
+  return render("report-rows", async () => {
+    const data = await api("/reports");
+    return [element("p", data.valued_positions + " of " + data.position_count + " simulated positions valued from cached closes."),
+      element("p", "Cost basis " + money(data.cost_basis) + " · Market value " + money(data.market_value)
+        + " · Unrealized P/L " + money(data.unrealized_pl)),
+      element("p", "Top ranked · " + data.ranked_count + " eligible"),
+      table(["Rank", "Symbol", "Score", "As of"], data.top_ranked.map((row) =>
+        [row.rank, row.symbol, row.score, row.analysis_date]), "No ranking results available.")];
+  });
+}
+
+function reloadHoldings() {
+  return Promise.all([loadPortfolio(), loadPaperTrades(), loadReports()]);
+}
+
+function bindForm(id, path, reload) {
+  const form = byId(id);
+  const requestId = form.elements.namedItem("request_id");
+  if (requestId) form.addEventListener("input", () => { requestId.value = ""; });
+  form.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const output = form.querySelector("output");
+    const button = form.querySelector("button");
+    output.textContent = "";
+    button.disabled = true;
+    if (requestId && !requestId.value) requestId.value = crypto.randomUUID();
+    const fields = Object.fromEntries(new FormData(form));
+    for (const input of form.querySelectorAll("input[type=number]")) {
+      fields[input.name] = input.valueAsNumber;
+    }
+    try {
+      await api(path, "POST", fields);
+      form.reset();
+      if (requestId) requestId.value = "";
+      await reload();
+    } catch (error) {
+      output.textContent = error.message;
+    } finally {
+      button.disabled = false;
+    }
+  });
+}
+
+async function loadDashboard() {
+  await Promise.all([
+    render("quotes", async () => {
+      const universe = await api("/universe");
+      for (const select of document.querySelectorAll(".symbol")) {
+        const selected = select.value;
+        select.replaceChildren(...universe.map((symbol) => element("option", symbol)));
+        if (universe.includes(selected)) select.value = selected;
+      }
+      void loadHistory();
+      const stats = byId("market-stats");
+      stats.hidden = true;
+      const quotes = await api("/stocks");
+      const latest = quotes.reduce((date, quote) => quote.as_of > date ? quote.as_of : date, "");
+      const current = quotes.filter((quote) => quote.as_of === latest && Number.isFinite(quote.change_pct));
+      const advancing = current.filter((quote) => quote.change_pct > 0).length;
+      const declining = current.filter((quote) => quote.change_pct < 0).length;
+      stats.replaceChildren(...[
+        ["NSE stocks with quotes", quotes.filter((quote) => quote.price !== null).length + " / " + quotes.length],
+        ["Latest cached session", latest || "Unavailable"],
+      ].map(([label, value]) => {
+        const metric = element("div");
+        metric.append(element("dt", label), element("dd", value));
+        return metric;
+      }));
+      const breadth = element("div", null, "breadth-card");
+      const breakdown = element("dd", current.length ? null : "Unavailable");
+      breadth.append(element("dt", "Market breadth"), breakdown);
+      if (current.length) {
+        const bar = element("span", null, "breadth-bar");
+        const labels = element("span", null, "breadth-labels");
+        bar.setAttribute("aria-hidden", "true");
+        for (const [count, label] of [
+          [advancing, "Advancing"], [current.length - advancing - declining, "Unchanged"], [declining, "Declining"],
+        ]) {
+          const style = label.toLowerCase();
+          const segment = element("span", null, style);
+          segment.style.flexGrow = count;
+          bar.append(segment);
+          labels.append(element("span", count + " " + label.toLowerCase(), style));
+        }
+        breakdown.append(bar, labels);
+      }
+      stats.append(breadth);
+      stats.hidden = false;
+      const buttons = quotes.map((quote) => {
+        const button = element("button", null, "quote");
+        button.dataset.symbol = quote.symbol;
+        button.dataset.reference = quote.price ?? "";
+        button.dataset.search = [quote.symbol, quote.name].join(" ").toLowerCase();
+        button.setAttribute("aria-pressed", String(byId("history-symbol").value === quote.symbol));
+        const price = element("span", money(quote.price), "quote-price");
+        if (quote.change_pct !== null) {
+          const sign = quote.change_pct > 0 ? "+" : "";
+          const style = quote.change_pct < 0 ? "quote-change negative" : "quote-change";
+          price.append(element("span", sign + quote.change_pct.toFixed(2) + "%", style));
+        }
+        button.append(element("strong", quote.symbol), price,
+          element("small", quote.as_of
+            ? ("Reference close") + " · " + quote.as_of
+            : "No cached close"));
+        button.addEventListener("click", () => {
+          byId("history-symbol").value = quote.symbol;
+          void loadHistory();
+        });
+        return button;
+      });
+      const empty = element("p", "No matching quotes.");
+      empty.id = "quote-empty";
+      filterQuotes(buttons, empty);
+      return [...buttons, empty];
+    }),
+    loadScreener(), loadWatchlist(), reloadHoldings(), loadAlerts(),
+  ]);
+}
+
+function setupNavigation(landingPage) {
+  const toggle = byId("sidebar-toggle");
+  const nav = byId("workspace-nav");
+  const drawer = byId("workspace-drawer");
+  const links = [...nav.querySelectorAll("a")];
+  const pages = new Map(links.map((link) => [link.hash, byId(link.hash.slice(1))]));
+  const intro = document.querySelector("main > .intro");
+
+  function showPage(moveFocus) {
+    if (drawer.open) drawer.close();
+    const route = pages.has(location.hash) ? location.hash : "#market";
+    const page = pages.get(route);
+    const heading = byId(page.getAttribute("aria-labelledby"));
+    for (const view of pages.values()) view.hidden = view !== page;
+    for (const link of links) {
+      if (link.hash === route) link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+    intro.hidden = route !== "#market";
+    document.title = heading.textContent + " | Vanguard Analytics";
+    if (moveFocus) {
+      heading.tabIndex = -1;
+      heading.focus({ preventScroll: true });
+      window.scrollTo(0, 0);
+    }
+  }
+
+  toggle.addEventListener("click", () => {
+    if (drawer.open) return;
+    drawer.showModal();
+    toggle.setAttribute("aria-expanded", "true");
+  });
+  drawer.addEventListener("close", () => toggle.setAttribute("aria-expanded", "false"));
+  byId("drawer-close").addEventListener("click", () => drawer.close());
+  nav.addEventListener("click", (event) => {
+    const link = event.target.closest("a");
+    if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    if (link.hash === location.hash) showPage(true);
+    else drawer.close();
+  });
+  drawer.addEventListener("click", (event) => {
+    if (event.target !== drawer) return;
+    const bounds = drawer.getBoundingClientRect();
+    if (event.clientX < bounds.left || event.clientX > bounds.right ||
+        event.clientY < bounds.top || event.clientY > bounds.bottom) drawer.close();
+  });
+  window.addEventListener("hashchange", () => showPage(true));
+  if (!location.hash && landingPage !== "market" && pages.has("#" + landingPage)) {
+    history.replaceState(null, "", "#" + landingPage);
+  }
+  showPage(false);
+}
+
+function setupPreferences() {
+  const profile = byId("profile-form");
+  const settings = byId("settings-form");
+  const period = byId("history-period");
+  const defaultPeriod = settings.elements.chart_period;
+  const landing = settings.elements.landing_page;
+  const density = settings.elements.table_density;
+  defaultPeriod.replaceChildren(...Array.from(period.options, (option) => option.cloneNode(true)));
+
+  try {
+    const storedProfile = JSON.parse(localStorage.getItem("vanguard.profile") || "null");
+    profile.elements.display_name.value = storedProfile?.display_name ?? localStorage.getItem("vanguard.displayName") ?? "";
+    for (const key of ["email", "focus", "experience"]) {
+      profile.elements[key].value = storedProfile?.[key] ?? "";
+    }
+  } catch {
+    // Dashboard controls remain available when browser storage is blocked.
+  }
+  try {
+    const preferences = JSON.parse(localStorage.getItem("vanguard.workspaceSettings") || "null");
+    const fields = [
+      [period, preferences?.chart_period ?? localStorage.getItem("vanguard.chartPeriod")],
+      [landing, preferences?.landing_page],
+      [density, preferences?.table_density],
+    ];
+    for (const [field, value] of fields) {
+      if (Array.from(field.options).some((option) => option.value === value)) field.value = value;
+    }
+  } catch {
+    // Browser storage may be unavailable or contain invalid preferences.
+  }
+  defaultPeriod.value = period.value;
+  document.body.dataset.tableDensity = density.value;
+
+  function save(form, key, value, message) {
+    const output = form.querySelector("output");
+    try {
+      localStorage.setItem(key, value);
+      output.textContent = message;
+      return true;
+    } catch {
+      output.textContent = "Browser storage is unavailable.";
+      return false;
+    }
+  }
+  function updateProfileSummary() {
+    const name = profile.elements.display_name.value.trim();
+    const description = ["focus", "experience"].flatMap((key) => {
+      const field = profile.elements[key];
+      return field.value ? [field.selectedOptions[0].text] : [];
+    });
+    byId("profile-name").textContent = name || "Your workspace profile";
+    byId("profile-initials").textContent = name.split(/\s+/u).slice(0, 2)
+      .map((word) => Array.from(word)[0] ?? "").join("").toLocaleUpperCase() || "VA";
+    const detail = byId("profile-description");
+    detail.textContent = description.join(" · ");
+    detail.hidden = !description.length;
+  }
+
+  updateProfileSummary();
+  profile.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const details = Object.fromEntries(new FormData(profile));
+    details.display_name = details.display_name.trim();
+    details.email = details.email.trim();
+    if (!details.display_name) {
+      profile.querySelector("output").textContent = "Enter a display name.";
+      return;
+    }
+    if (save(profile, "vanguard.profile", JSON.stringify(details), "Profile saved.")) {
+      profile.elements.display_name.value = details.display_name;
+      updateProfileSummary();
+    }
+  });
+  settings.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const preferences = Object.fromEntries(new FormData(settings));
+    if (save(settings, "vanguard.workspaceSettings", JSON.stringify(preferences), "Settings saved.")) {
+      document.body.dataset.tableDensity = preferences.table_density;
+      if (period.value !== preferences.chart_period) {
+        period.value = preferences.chart_period;
+        void loadHistory();
+      }
+    }
+  });
+  return landing.value;
+}
+
+function filterQuotes(buttons, empty) {
+  const query = byId("quote-filter").value.trim().toLowerCase();
+  let hasMatch = false;
+  for (const button of buttons) {
+    button.hidden = !button.dataset.search.includes(query);
+    hasMatch ||= !button.hidden;
+  }
+  empty.hidden = hasMatch;
+}
+
+function setupQuickSearch() {
+  const dialog = byId("quick-search");
+  const input = byId("quick-input");
+  const results = byId("quick-results");
+
+  function updateResults() {
+    const query = input.value.trim().toLowerCase();
+    const items = [...byId("workspace-nav").querySelectorAll("a")].map((link) => ({
+      label: link.textContent, group: "Page", open: () => { location.hash = link.hash; },
+    }));
+    if (query) {
+      for (const option of byId("history-symbol").options) {
+        items.push({label: option.value, group: "Stock", open: () => openStock(option.value)});
+      }
+    }
+    const matches = items.filter((item) => item.label.toLowerCase().includes(query));
+    results.replaceChildren(...matches.map((item) => {
+      const button = element("button", null, "quick-result");
+      button.type = "button";
+      button.append(element("span", item.label), element("small", item.group));
+      button.addEventListener("click", () => {
+        dialog.close();
+        item.open();
+      });
+      return button;
+    }));
+    if (!matches.length) results.append(element("p", "No matches."));
+  }
+
+  function open() {
+    if (dialog.open) return;
+    input.value = "";
+    updateResults();
+    dialog.showModal();
+    input.focus();
+  }
+
+  input.addEventListener("input", updateResults);
+  dialog.addEventListener("keydown", (event) => {
+    const buttons = [...results.querySelectorAll("button")];
+    if (event.key === "Enter" && event.target === input && buttons.length) {
+      event.preventDefault();
+      buttons[0].click();
+    }
+    if (["ArrowDown", "ArrowUp"].includes(event.key) && buttons.length) {
+      event.preventDefault();
+      const controls = [input, ...buttons];
+      const index = controls.indexOf(document.activeElement);
+      const step = event.key === "ArrowDown" ? 1 : -1;
+      controls[(index + step + controls.length) % controls.length].focus();
+    }
+  });
+  byId("quick-open").addEventListener("click", open);
+  byId("quick-close").addEventListener("click", () => dialog.close());
+}
+
+setupQuickSearch();
+byId("quote-filter").addEventListener("input", () => {
+  const empty = byId("quote-empty");
+  if (empty) filterQuotes(byId("quotes").querySelectorAll("[data-search]"), empty);
+});
+for (const id of ["rank-filter", "rank-signal", "rank-sort"]) {
+  byId(id).addEventListener("input", () => {
+    if (screenerRows.length) byId("rankings").replaceChildren(showRankings(screenerRows));
+  });
+}
+
+setupNavigation(setupPreferences());
+bindForm("watch-form", "/watchlist", loadWatchlist);
+bindForm("portfolio-form", "/portfolio", reloadHoldings);
+bindForm("paper-trade-form", "/portfolio/trades", reloadHoldings);
+bindForm("alert-form", "/alerts", loadAlerts);
+byId("reload").addEventListener("click", loadDashboard);
+byId("history-symbol").addEventListener("change", loadHistory);
+byId("history-period").addEventListener("change", loadHistory);
+let demoQuoteLoading = false;
+let demoPrices = new Map();
+
+function updateDemoQuoteViews() {
+  const chosen = demoPrices.get(byId("demo-feed-symbol").value);
+  if (chosen) {
+    byId("demo-feed-price").textContent = money(chosen.price);
+    byId("demo-feed-time").dateTime = chosen.as_of;
+    byId("demo-feed-time").textContent = new Date(chosen.as_of).toLocaleTimeString();
+  }
+
+  if (!byId("alerts").hidden) {
+    const alertQuote = demoPrices.get(byId("alert-form").elements.symbol.value);
+    if (alertQuote) {
+      byId("demo-alert-quote").textContent = alertQuote.symbol + " / " + money(alertQuote.price)
+        + ". Alerts check this feed automatically.";
+    }
+  }
+  for (const button of byId("quotes").querySelectorAll("[data-symbol]")) {
+    const quote = demoPrices.get(button.dataset.symbol);
+    if (!quote) continue;
+    const target = button.querySelector(".quote-price");
+    const reference = Number(button.dataset.reference);
+    const percentChange = reference > 0 ? (quote.price / reference - 1) * 100 : null;
+    target.textContent = money(quote.price);
+    if (percentChange !== null) {
+      const style = percentChange < 0 ? "quote-change negative" : "quote-change";
+      const sign = percentChange > 0 ? "+" : "";
+      target.append(element("span", sign + percentChange.toFixed(2) + "%", style));
+    }
+  }
+}
+
+async function pollDemoFeed() {
+  if (demoQuoteLoading) return;
+  demoQuoteLoading = true;
+  try {
+    const quotes = await api("/demo/quotes");
+    demoPrices = new Map(quotes.map((quote) => [quote.symbol, quote]));
+    updateDemoQuoteViews();
+    if (!byId("alerts").hidden && latestAlertEvents !== undefined) {
+      const data = await api("/alerts");
+      if ((data.events[0]?.id ?? null) !== latestAlertEvents) await loadAlerts(data);
+    }
+  } catch (error) {
+    byId("demo-feed-price").textContent = error.message;
+  } finally {
+    demoQuoteLoading = false;
+  }
+}
+
+byId("demo-feed-symbol").addEventListener("change", updateDemoQuoteViews);
+byId("alert-form").elements.symbol.addEventListener("change", updateDemoQuoteViews);
+window.addEventListener("hashchange", updateDemoQuoteViews);
+setInterval(pollDemoFeed, 3000);
+
+byId("evaluate").addEventListener("click", () => {
+  void render("alert-rows", async () => {
+    await api("/alerts/evaluate", "POST");
+    await loadAlerts();
+    return [];
+  });
+});
+void loadDashboard().then(pollDemoFeed);
+
+const kitePath = "/kite/stop-loss";
+let kiteToken;
+let kiteLoading = false;
+let kiteClockOffset = 0;
+
+function updateKiteTimers() {
+  const now = Date.now() / 1000 + kiteClockOffset;
+  for (const timer of byId("kite-rows").querySelectorAll("[data-deadline]")) {
+    const remaining = Math.max(0, Math.ceil(Number(timer.dataset.deadline) - now));
+    timer.textContent = remaining ? remaining + " s left" : "Checking Kite";
+  }
+}
+
+async function loadKiteRules() {
+  if (!kiteToken || kiteLoading) return;
+  kiteLoading = true;
+  try {
+    const data = await api(kitePath, "GET", undefined, kiteToken);
+    kiteClockOffset = data.server_time - Date.now() / 1000;
+    byId("kite-panel").hidden = !data.configured;
+    byId("kite-status").textContent = !data.configured ? "Kite is not configured."
+      : data.live ? "Live mode. Expired rules can place real orders." : "Demo broker ? Simulation mode.";
+    const rows = data.rules.map((rule) => {
+      const status = element("span", rule.state);
+      if (rule.state === "countdown") status.dataset.deadline = rule.deadline;
+      let cancel;
+      if (["armed", "countdown"].includes(rule.state)) {
+        cancel = element("button", "Cancel");
+        cancel.setAttribute("aria-label", "Cancel stop-loss rule " + rule.id);
+        cancel.onclick = async () => {
+          try {
+            await api(kitePath + "/" + rule.id, "DELETE", undefined, kiteToken);
+            await loadKiteRules();
+          } catch (error) {
+            byId("kite-status").textContent = error.message;
+          }
+        };
+      }
+      return [rule.symbol, rule.product, status, rule.detail ?? rule.broker_id ?? "", cancel ?? ""];
+    });
+    byId("kite-rows").replaceChildren(table(
+      ["Symbol", "Product", "Status", "Details", "Action"], rows, "No Kite stop-loss rules.",
+    ));
+    updateKiteTimers();
+  } catch (error) {
+    byId("kite-status").textContent = error.message;
+  } finally {
+    kiteLoading = false;
+  }
+}
+
+byId("kite-connect").addEventListener("submit", (event) => {
+  event.preventDefault();
+  kiteToken = new FormData(event.currentTarget).get("token");
+  event.currentTarget.reset();
+  void loadKiteRules();
+});
+
+byId("kite-rule").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const body = Object.fromEntries(new FormData(form));
+  for (const key of ["threshold", "delay_seconds", "quantity", "stop_price", "limit_price"]) {
+    body[key] = Number(body[key]);
+  }
+  const button = form.querySelector("button");
+  button.disabled = true;
+  try {
+    await api(kitePath, "POST", body, kiteToken);
+    await loadKiteRules();
+  } catch (error) {
+    byId("kite-status").textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+setInterval(updateKiteTimers, 1000);
+setInterval(loadKiteRules, 5000);
