@@ -16,15 +16,15 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from backend.database import ROOT
 from backend.owner_credentials import (
-    consume_code, hash_password, new_totp_key, normalize_email, owner,
-    password_matches, save_owner, totp_step,
+    consume_code, credentials, hash_password, member, new_totp_key, normalize_email, owner,
+    password_matches, register_member, save_owner, totp_step, update_credentials,
 )
 
 COOKIE = "vanguard_session"
 MFA_COOKIE = "vanguard_mfa"
 GOOGLE_COOKIE = "vanguard_google"
 SESSION_SECONDS = 8 * 60 * 60
-PUBLIC = {"/login", "/login/mfa", "/login/google", "/login/google/callback", "/assets/styles.css"}
+PUBLIC = {"/signup", "/login", "/login/mfa", "/login/google", "/login/google/callback", "/assets/styles.css"}
 MESSAGES = {
     "invalid": "Check your email or username and password.",
     "unconfigured": "Set the initial workspace credentials in the local .env file, then restart the server.",
@@ -40,6 +40,7 @@ ACCOUNT_MESSAGES = {
     "password": "Enter your current workspace password.",
     "validation": "Enter a valid email and matching passwords of at least 12 characters.",
     "email-first": "Set up an email and password before enabling MFA.",
+    "email-in-use": "That email is already in use.",
     "code": MESSAGES["code"],
     "limited": MESSAGES["limited"],
 }
@@ -68,7 +69,10 @@ def set_cookie(response, request, name, value, seconds, same_site="strict"):
                         samesite=same_site, secure=request.url.scheme == "https")
 
 
-def install_login(app, engine):
+def install_login(app, engine, *, demo=False, linked_owner=False):
+    cookie = "vanguard_demo_session" if demo else COOKIE
+    mfa_cookie = "vanguard_demo_mfa" if demo else MFA_COOKIE
+    google_cookie = "vanguard_demo_google" if demo else GOOGLE_COOKIE
     username = os.getenv("VANGUARD_LOGIN_USERNAME", "")
     initial_password = os.getenv("VANGUARD_LOGIN_PASSWORD", "")
     google_id = os.getenv("VANGUARD_GOOGLE_CLIENT_ID", "")
@@ -78,8 +82,9 @@ def install_login(app, engine):
     google_configured = all((google_id, google_secret, google_email, google_redirect))
     sessions, mfa_pending, google_pending, enrollments = {}, {}, {}, {}
     attempts = deque(maxlen=8)
+    signups = deque(maxlen=8)
 
-    def allow_attempt():
+    def allow_attempt(attempts=attempts):
         now = time.monotonic()
         if len(attempts) == attempts.maxlen and now - attempts[0] < 60:
             return False
@@ -105,8 +110,8 @@ def install_login(app, engine):
         return payload
 
     def current_session(request):
-        token = request.cookies.get(COOKIE, "")
-        return token if lookup(sessions, token) else None
+        token = request.cookies.get(cookie, "")
+        return token if lookup(sessions, token) is not None else None
 
     async def check_password(value, record):
         if not value or len(value) > 512:
@@ -115,21 +120,21 @@ def install_login(app, engine):
             return await run_in_threadpool(password_matches, value, record["password_hash"])
         return bool(initial_password) and secrets.compare_digest(value.encode(), initial_password.encode())
 
-    def finish_sign_in(request):
+    def finish_sign_in(request, member_id=0):
         attempts.clear()
-        sessions.pop(request.cookies.get(COOKIE, ""), None)
-        token = pending(sessions, True, SESSION_SECONDS)
+        sessions.pop(request.cookies.get(cookie, ""), None)
+        token = pending(sessions, member_id, SESSION_SECONDS)
         response = RedirectResponse("/", status_code=303)
-        set_cookie(response, request, COOKIE, token, SESSION_SECONDS)
-        response.delete_cookie(MFA_COOKIE)
+        set_cookie(response, request, cookie, token, SESSION_SECONDS)
+        response.delete_cookie(mfa_cookie)
         return response
 
-    def after_primary(request, record):
+    def after_primary(request, record, member_id=0):
         if not record["totp_key"]:
-            return finish_sign_in(request)
-        token = pending(mfa_pending, True, 300)
+            return finish_sign_in(request, member_id)
+        token = pending(mfa_pending, member_id, 300)
         response = RedirectResponse("/login/mfa", status_code=303)
-        set_cookie(response, request, MFA_COOKIE, token, 300, "lax")
+        set_cookie(response, request, mfa_cookie, token, 300, "lax")
         return response
 
     @app.middleware("http")
@@ -143,6 +148,10 @@ def install_login(app, engine):
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "Sign in to continue"}, status_code=401)
             return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
+        session = current_session(request)
+        request.state.member_id = lookup(sessions, session) if session else None
+        if path.startswith("/assets/") and path.lower().endswith(".html"):
+            return JSONResponse({"detail": "Not found"}, status_code=404)
         response = await call_next(request)
         if not path.startswith("/assets/"):
             response.headers["Cache-Control"] = "no-store"
@@ -155,11 +164,10 @@ def install_login(app, engine):
     async def login_page(request: Request, status: str = ""):
         if current_session(request):
             return RedirectResponse("/", status_code=303)
-        record = owner(engine)
-        configured = bool(record["password_hash"] or (username and initial_password) or google_configured)
         google_button = '<a class="login-alternative" href="/login/google">Continue with Google</a>' if google_configured else ""
-        return page("login.html", message=MESSAGES.get(status if configured else "unconfigured", ""),
-                    google=google_button)
+        return page("login.html", message=MESSAGES.get(status, ""), google=google_button,
+                    sign_in_hint=("Use your Vanguard Analytics account or create one."
+                                  if linked_owner else "Sign in or create your own workspace."))
 
     @app.post("/login", include_in_schema=False)
     async def sign_in(request: Request):
@@ -167,35 +175,60 @@ def install_login(app, engine):
         if not allow_attempt():
             return RedirectResponse("/login?status=limited", status_code=303)
         record = owner(engine)
-        name = fields.get("username", "").strip()
-        expected = record["email"] or username
-        if not expected:
-            return RedirectResponse("/login?status=unconfigured", status_code=303)
-        valid_password = await check_password(fields.get("password", ""), record)
-        valid_name = secrets.compare_digest(name.casefold().encode(), expected.casefold().encode())
-        if not (valid_name and valid_password) or owner(engine) != record:
+        name = fields.get("username", "").strip().casefold()
+        expected = (record["email"] or username).casefold()
+        member_id = 0
+        if not expected or not secrets.compare_digest(name.encode(), expected.encode()):
+            record = member(engine, email=normalize_email(name))
+            member_id = record["id"] if record else 0
+        if (not record or not await check_password(fields.get("password", ""), record)
+                or credentials(engine, member_id) != record):
             return RedirectResponse("/login?status=invalid", status_code=303)
-        return after_primary(request, record)
+        return after_primary(request, record, member_id)
+
+    @app.get("/signup", include_in_schema=False)
+    async def signup_page(request: Request):
+        if current_session(request):
+            return RedirectResponse("/", status_code=303)
+        return page("signup.html", message="")
+
+    @app.post("/signup", include_in_schema=False)
+    async def signup(request: Request):
+        if current_session(request):
+            return RedirectResponse("/", status_code=303)
+        fields = await form(request)
+        if not allow_attempt(signups):
+            return page("signup.html", message=MESSAGES["limited"])
+        email = normalize_email(fields.get("email", ""))
+        password = fields.get("password", "")
+        if not email or not 12 <= len(password) <= 512 or password != fields.get("confirm"):
+            return page("signup.html", message=ACCOUNT_MESSAGES["validation"])
+        digest = await run_in_threadpool(hash_password, password)
+        member_id = register_member(engine, email, digest, {username.casefold(), google_email})
+        if member_id is None:
+            return page("signup.html", message="That email is already in use. Sign in or use a different email.")
+        return finish_sign_in(request, member_id)
 
     @app.get("/login/mfa", include_in_schema=False)
     async def mfa_page(request: Request, status: str = ""):
-        if not lookup(mfa_pending, request.cookies.get(MFA_COOKIE, "")):
+        if lookup(mfa_pending, request.cookies.get(mfa_cookie, "")) is None:
             return RedirectResponse("/login?status=expired", status_code=303)
         return page("login-mfa.html", message=MESSAGES.get(status, ""))
 
     @app.post("/login/mfa", include_in_schema=False)
     async def verify_mfa(request: Request):
         fields = await form(request)
-        token = request.cookies.get(MFA_COOKIE, "")
-        if not lookup(mfa_pending, token):
+        token = request.cookies.get(mfa_cookie, "")
+        member_id = lookup(mfa_pending, token)
+        if member_id is None:
             return RedirectResponse("/login?status=expired", status_code=303)
         if not allow_attempt():
             return RedirectResponse("/login/mfa?status=limited", status_code=303)
-        key = owner(engine)["totp_key"]
-        if not key or not consume_code(engine, key, fields.get("code", "")):
+        key = credentials(engine, member_id)["totp_key"]
+        if not key or not consume_code(engine, key, fields.get("code", ""), member_id):
             return RedirectResponse("/login/mfa?status=code", status_code=303)
         mfa_pending.pop(token, None)
-        return finish_sign_in(request)
+        return finish_sign_in(request, member_id)
 
     @app.get("/login/google", include_in_schema=False)
     async def google_start(request: Request):
@@ -211,14 +244,14 @@ def install_login(app, engine):
             "code_challenge_method": "S256", "login_hint": google_email,
         })
         response = RedirectResponse("https://accounts.google.com/o/oauth2/v2/auth?" + query, status_code=303)
-        set_cookie(response, request, GOOGLE_COOKIE, token, 300, "lax")
+        set_cookie(response, request, google_cookie, token, 300, "lax")
         return response
 
     @app.get("/login/google/callback", include_in_schema=False)
     async def google_callback(request: Request, code: str = "", state: str = ""):
         failure = RedirectResponse("/login?status=google", status_code=303)
-        failure.delete_cookie(GOOGLE_COOKIE)
-        token = request.cookies.get(GOOGLE_COOKIE, "")
+        failure.delete_cookie(google_cookie)
+        token = request.cookies.get(google_cookie, "")
         flow = lookup(google_pending, token)
         if not google_configured or not code or not flow or not secrets.compare_digest(state.encode(), flow[0].encode()):
             return failure
@@ -252,12 +285,15 @@ def install_login(app, engine):
                 return failure
             save_owner(engine, google_subject=subject)
         response = after_primary(request, record)
-        response.delete_cookie(GOOGLE_COOKIE)
+        response.delete_cookie(google_cookie)
         return response
 
     @app.get("/account/sign-in", include_in_schema=False)
     async def account_page(request: Request, status: str = ""):
-        record = owner(engine)
+        member_id = request.state.member_id
+        if demo and member_id == 0:
+            return RedirectResponse("/#settings", status_code=303)
+        record = credentials(engine, member_id)
         session = current_session(request)
         key = lookup(enrollments, session)
         if record["totp_key"]:
@@ -277,10 +313,13 @@ def install_login(app, engine):
         return page("account-sign-in.html", email=escape(record["email"], quote=True),
                     message=ACCOUNT_MESSAGES.get(status, ""), mfa_fields=mfa_fields,
                     mfa_status="Enabled" if record["totp_key"] else "Off",
-                    google_status="Available" if google_configured else "Not configured")
+                    google_status="Available" if google_configured and member_id == 0 else "Not configured")
 
     @app.post("/account/sign-in", include_in_schema=False)
     async def update_account(request: Request):
+        member_id = request.state.member_id
+        if demo and member_id == 0:
+            return RedirectResponse("/#settings", status_code=303)
         fields = await form(request)
 
         def redirect(status):
@@ -289,9 +328,9 @@ def install_login(app, engine):
         if not allow_attempt():
             return redirect("limited")
         session = current_session(request)
-        record = owner(engine)
+        record = credentials(engine, member_id)
         if (not await check_password(fields.get("current_password", ""), record)
-                or not current_session(request) or owner(engine) != record):
+                or not current_session(request) or credentials(engine, member_id) != record):
             return redirect("password")
         action, code = fields.get("action"), fields.get("code", "")
         if action == "save":
@@ -300,9 +339,12 @@ def install_login(app, engine):
             if not email or not 12 <= len(new_password) <= 512 or new_password != fields.get("confirm"):
                 return redirect("validation")
             digest = await run_in_threadpool(hash_password, new_password)
-            if not current_session(request) or owner(engine) != record:
+            if not current_session(request) or credentials(engine, member_id) != record:
                 return redirect("password")
-            save_owner(engine, email=email, password_hash=digest)
+            if (member_id and email in {google_email, username.casefold()}) or not update_credentials(
+                engine, member_id, email=email, password_hash=digest,
+            ):
+                return redirect("email-in-use")
             status = "saved"
         elif action == "start" and not record["totp_key"]:
             if not record["password_hash"]:
@@ -315,28 +357,31 @@ def install_login(app, engine):
             step = totp_step(key, code) if key else None
             if step is None:
                 return redirect("code")
-            save_owner(engine, totp_key=key, last_step=step)
+            update_credentials(engine, member_id, totp_key=key, last_step=step)
             status = "enabled"
         elif action == "disable" and record["totp_key"]:
-            if not consume_code(engine, record["totp_key"], code):
+            if not consume_code(engine, record["totp_key"], code, member_id):
                 return redirect("code")
-            save_owner(engine, totp_key="", last_step=-1)
+            update_credentials(engine, member_id, totp_key="", last_step=-1)
             status = "disabled"
         else:
             return redirect("validation")
         attempts.clear()
-        mfa_pending.clear()
-        enrollments.clear()
-        for token in list(sessions):
-            if token != session:
+        for token, (_, identity) in list(mfa_pending.items()):
+            if identity == member_id:
+                del mfa_pending[token]
+        for token, (_, identity) in list(sessions.items()):
+            if identity == member_id and token != session:
                 del sessions[token]
+                enrollments.pop(token, None)
+        enrollments.pop(session, None)
         return redirect(status)
 
     @app.post("/logout", include_in_schema=False)
     async def sign_out(request: Request):
-        token = request.cookies.get(COOKIE, "")
+        token = request.cookies.get(cookie, "")
         sessions.pop(token, None)
         enrollments.pop(token, None)
         response = RedirectResponse("/login", status_code=303)
-        response.delete_cookie(COOKIE)
+        response.delete_cookie(cookie)
         return response

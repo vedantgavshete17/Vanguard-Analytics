@@ -1,3 +1,5 @@
+const member = document.querySelector('meta[name="workspace-member"]')?.content;
+const storageKey = (key) => member && member !== "0" ? "vanguard.member." + member + "." + key : key;
 const byId = (id) => document.getElementById(id);
 const moneyFormatter = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const money = (value) => value == null ? "Unavailable" : moneyFormatter.format(value);
@@ -543,8 +545,8 @@ function setupPreferences() {
   defaultPeriod.replaceChildren(...Array.from(period.options, (option) => option.cloneNode(true)));
 
   try {
-    const storedProfile = JSON.parse(localStorage.getItem("vanguard.profile") || "null");
-    profile.elements.display_name.value = storedProfile?.display_name ?? localStorage.getItem("vanguard.displayName") ?? "";
+    const storedProfile = JSON.parse(localStorage.getItem(storageKey("vanguard.profile")) || "null");
+    profile.elements.display_name.value = storedProfile?.display_name ?? localStorage.getItem(storageKey("vanguard.displayName")) ?? "";
     for (const key of ["email", "focus", "experience"]) {
       profile.elements[key].value = storedProfile?.[key] ?? "";
     }
@@ -552,9 +554,9 @@ function setupPreferences() {
     // Dashboard controls remain available when browser storage is blocked.
   }
   try {
-    const preferences = JSON.parse(localStorage.getItem("vanguard.workspaceSettings") || "null");
+    const preferences = JSON.parse(localStorage.getItem(storageKey("vanguard.workspaceSettings")) || "null");
     const fields = [
-      [period, preferences?.chart_period ?? localStorage.getItem("vanguard.chartPeriod")],
+      [period, preferences?.chart_period ?? localStorage.getItem(storageKey("vanguard.chartPeriod"))],
       [landing, preferences?.landing_page],
       [density, preferences?.table_density],
     ];
@@ -570,7 +572,7 @@ function setupPreferences() {
   function save(form, key, value, message) {
     const output = form.querySelector("output");
     try {
-      localStorage.setItem(key, value);
+      localStorage.setItem(storageKey(key), value);
       output.textContent = message;
       return true;
     } catch {

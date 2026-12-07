@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 from zoneinfo import ZoneInfo
 
 import httpx
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import Field, model_validator
 from sqlalchemy import Boolean, Column, Float, Index, Integer, String, Table, insert, select, update
@@ -226,18 +226,23 @@ async def run_worker(engine, kite, live, stop):
             pass
 
 
-def kite_router(engine, access_key, account, live):
+def kite_router(engine, access_key, account, live, *, workspace_for=None, allow_members=False):
     router = APIRouter(prefix="/api/kite/stop-loss")
 
-    def authorize(credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]):
+    def authorize(request: Request, credentials: Annotated[
+        HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False)),
+    ]):
+        if getattr(request.state, "member_id", 0) and not allow_members:
+            raise HTTPException(403, "Live broker features are restricted to the workspace owner")
         if not access_key or credentials is None or not secrets.compare_digest(
             credentials.credentials.encode(), access_key.encode(),
         ):
             raise HTTPException(401, "Stop-loss access denied")
 
     @router.get("", dependencies=[Depends(authorize)])
-    def list_rules():
-        with engine.connect() as connection:
+    def list_rules(request: Request):
+        database = workspace_for(request) if workspace_for else engine
+        with database.connect() as connection:
             records = connection.execute(select(rules).order_by(rules.c.id.desc())).mappings()
             return {
                 "server_time": time.time(), "configured": bool(account), "live": live,
@@ -245,11 +250,12 @@ def kite_router(engine, access_key, account, live):
             }
 
     @router.post("", status_code=201, dependencies=[Depends(authorize)])
-    def add_rule(body: StopRule):
+    def add_rule(body: StopRule, request: Request):
+        database = workspace_for(request) if workspace_for else engine
         if not account:
             raise HTTPException(503, "Kite account is not configured")
         try:
-            with engine.begin() as connection:
+            with database.begin() as connection:
                 result = connection.execute(insert(rules).values(
                     **body.model_dump(), account=account, live=live, state="armed",
                 ))
@@ -258,9 +264,10 @@ def kite_router(engine, access_key, account, live):
             raise HTTPException(409, "A rule already exists for this instrument and product") from error
 
     @router.delete("/{rule_id}", dependencies=[Depends(authorize)])
-    def cancel_rule(rule_id: int):
+    def cancel_rule(rule_id: int, request: Request):
+        database = workspace_for(request) if workspace_for else engine
         for state in ("armed", "countdown"):
-            if transition(engine, {"id": rule_id, "state": state}, "cancelled"):
+            if transition(database, {"id": rule_id, "state": state}, "cancelled"):
                 return {"state": "cancelled"}
         raise HTTPException(409, "Only armed rules and pending countdowns can be cancelled here")
 

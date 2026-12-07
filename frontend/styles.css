@@ -203,3 +203,5 @@ body[data-table-density="compact"] th { font-size: .8rem; }
 .demo-notice select { min-height: 2rem; padding: .2rem .45rem; }
 #demo-feed-price { min-width: 5ch; font-weight: 750; font-variant-numeric: tabular-nums; }
 .feed-hint { font-size: .8rem; color: var(--muted); }
+
+body[data-member="0"] .member-account-link { display: none; }

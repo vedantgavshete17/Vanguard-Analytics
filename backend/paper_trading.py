@@ -3,7 +3,7 @@
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import delete, insert, select, update
 
 from backend.database import paper_trades, positions
@@ -34,19 +34,21 @@ def sell_positions(connection, symbol, quantity, price):
     return float(realized)
 
 
-def trade_router(engine):
+def trade_router(engine, workspace_for=None):
     router = APIRouter(prefix="/api/portfolio/trades")
 
     @router.get("")
-    def list_trades():
-        with engine.connect() as connection:
+    def list_trades(request: Request):
+        database = workspace_for(request) if workspace_for else engine
+        with database.connect() as connection:
             trades = connection.execute(select(paper_trades).order_by(paper_trades.c.id.desc())).mappings()
             return [dict(trade) for trade in trades]
 
     @router.post("", status_code=201)
-    def place_trade(body: PaperTradeInput):
+    def place_trade(body: PaperTradeInput, request: Request):
         order = body.model_dump(mode="json")
-        with engine.begin() as connection:
+        database = workspace_for(request) if workspace_for else engine
+        with database.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
             existing = connection.execute(select(paper_trades).where(
                 paper_trades.c.request_id == order["request_id"],

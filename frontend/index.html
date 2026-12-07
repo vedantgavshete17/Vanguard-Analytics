@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="workspace-member" content="{{workspace_storage_key}}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=demo-workspace-feed">
-  <script src="/assets/app.js?v=demo-workspace-feed" defer></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=workspace-accounts">
+  <script src="/assets/app.js?v=workspace-accounts" defer></script>
 </head>
-<body>
+<body data-member="{{workspace_member}}">
   <header class="workspace-header">
     <a href="#market" class="brand">Vanguard <span>Analytics</span></a>
     <button id="quick-open" type="button" aria-haspopup="dialog">Quick search</button>
@@ -131,7 +132,7 @@
     </section>
     <section hidden id="reports" aria-labelledby="reports-title"><h2 id="reports-title">Workspace report</h2><div id="report-rows" aria-live="polite">Loading report…</div></section>
     <section hidden id="profile" aria-labelledby="profile-title">
-      <div class="section-heading"><h2 id="profile-title">Profile</h2></div>
+      <div class="section-heading"><h2 id="profile-title">Profile</h2><a class="member-account-link" href="/account/sign-in">Sign-in settings</a></div>
       <div class="profile-summary">
         <span id="profile-initials" class="profile-initials" aria-hidden="true"></span>
         <div>
@@ -188,7 +189,8 @@
         </section>
         <section class="settings-card" aria-labelledby="security-settings-title">
           <h3 id="security-settings-title">Account security</h3>
-          <p>This demo uses a shared reviewer login.</p>
+          <p>Manage your password and authenticator MFA for accounts you create.</p>
+          <a class="member-account-link" href="/account/sign-in">Manage sign-in settings</a>
 
         </section>
       </div>

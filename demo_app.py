@@ -14,13 +14,22 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import uvicorn
-from fastapi.responses import RedirectResponse
 
 PORT = os.getenv("PORT")
+owner_db = os.getenv("VANGUARD_DEMO_OWNER_DB")
+if owner_db and PORT:
+    raise RuntimeError("The original account database can only be used with a local demo")
+if owner_db and not Path(owner_db).is_file():
+    raise RuntimeError("The original account database does not exist")
+
+state_directory = os.getenv("VANGUARD_DEMO_STATE_DIR")
+state_path = Path(state_directory) if state_directory else Path(tempfile.mkdtemp(prefix="vanguard-conference-"))
+state_path.mkdir(parents=True, exist_ok=True)
+
 password = os.getenv("VANGUARD_DEMO_PASSWORD")
 if PORT and not password:
     raise RuntimeError("Set VANGUARD_DEMO_PASSWORD for hosted deployment")
-if not password:
+if not password and not owner_db:
     password = secrets.token_urlsafe(14)
     print(f"Local demo sign-in: reviewer / {password}", flush=True)
 
@@ -28,11 +37,14 @@ for key in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "KITE_USER_ID", "VANGUARD_KITE_
             "VANGUARD_GOOGLE_CLIENT_ID", "VANGUARD_GOOGLE_CLIENT_SECRET", "VANGUARD_GOOGLE_EMAIL",
             "VANGUARD_GOOGLE_REDIRECT_URI"):
     os.environ[key] = ""
-os.environ.update(VANGUARD_KITE_LIVE="false", VANGUARD_LOGIN_USERNAME="reviewer",
-                  VANGUARD_LOGIN_PASSWORD=password,
-                  VANGUARD_DB_PATH=str(Path(tempfile.mkdtemp(prefix="vanguard-conference-")) / "reviewer.sqlite3"))
+os.environ.update(VANGUARD_KITE_LIVE="false",
+                  VANGUARD_LOGIN_USERNAME="" if owner_db else "reviewer",
+                  VANGUARD_LOGIN_PASSWORD="" if owner_db else password,
+                  VANGUARD_DB_PATH=str(state_path / "reviewer.sqlite3"))
 
 from backend import main
+from backend.database import make_engine
+from backend.kite_stop_loss import evaluate as evaluate_stop_loss
 from market_data import STOCKS, get_stock_quote
 
 
@@ -83,18 +95,26 @@ class DemoBroker:
 
 main.kite_settings = lambda: (DemoBroker(), "reviewer-demo", False)
 engine = main.default_engine()
-app = main.create_app(engine, alert_quote=demo_quote)
+auth_engine = make_engine(Path(owner_db).resolve()) if owner_db else None
+app = main.create_app(engine, alert_quote=demo_quote, auth_engine=auth_engine, demo=True)
 application_lifespan = app.router.lifespan_context
 logger = logging.getLogger(__name__)
+
+
+def evaluate_workspaces(tick):
+    broker = DemoBroker()
+    for workspace in app.state.workspaces.all():
+        try:
+            main.evaluate_alerts(workspace, lambda symbol: demo_quote(symbol, tick))
+            evaluate_stop_loss(workspace, broker, live=False)
+        except Exception:
+            logger.exception("Simulated alert evaluation failed for a workspace")
 
 
 async def watch_demo_alerts(stop):
     while not stop.is_set():
         tick = current_tick()
-        try:
-            await asyncio.to_thread(main.evaluate_alerts, engine, lambda symbol: demo_quote(symbol, tick))
-        except Exception:
-            logger.exception("Simulated price alert evaluation failed")
+        await asyncio.to_thread(evaluate_workspaces, tick)
         try:
             await asyncio.wait_for(stop.wait(), timeout=TICK_SECONDS)
         except TimeoutError:
@@ -111,6 +131,8 @@ async def demo_lifespan(application):
         finally:
             stop.set()
             await alert_worker
+            if auth_engine is not None:
+                auth_engine.dispose()
 
 
 app.router.lifespan_context = demo_lifespan
@@ -129,8 +151,6 @@ def quote_preview(symbol: str):
 
 @app.middleware("http")
 async def conference_only(request, call_next):
-    if request.url.path == "/account/sign-in":
-        return RedirectResponse("/#settings", status_code=303)
     response = await call_next(request)
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response

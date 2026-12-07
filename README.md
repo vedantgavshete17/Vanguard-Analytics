@@ -12,7 +12,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe demo_app.py
 ```
 
-Open http://127.0.0.1:8010/login. The terminal prints a temporary password for username reviewer. Keep that terminal open. A restart clears the demo database and sessions.
+Open http://127.0.0.1:8010/login. The terminal prints a temporary password for username reviewer. Keep that terminal open. Visitors can also create an account with email and password. Each account gets its own simulation workspace. Demo state is temporary unless VANGUARD_DEMO_STATE_DIR points to persistent storage. A restart ends sessions.
 
 ## Reviewer walkthrough
 
@@ -25,4 +25,4 @@ Open http://127.0.0.1:8010/login. The terminal prints a temporary password for u
 
 ## Host on Render
 
-Use the provided render.yaml in a Git repository that contains only this package. Connect the repository as a Render Blueprint and set VANGUARD_DEMO_PASSWORD to a unique reviewer password in the host's environment. Give reviewers the HTTPS URL, username reviewer, and that password. The free service can sleep when idle, and the shared demo database and sessions reset on restart. The demo URL is marked noindex.
+Use the provided render.yaml in a Git repository that contains only this package. Connect the repository as a Render Blueprint and set VANGUARD_DEMO_PASSWORD to a unique reviewer password in the host's environment. Give reviewers the HTTPS URL, username reviewer, and that password. The free service can sleep when idle, and temporary demo accounts and workspace data reset on restart unless VANGUARD_DEMO_STATE_DIR points to a persistent disk. The demo URL is marked noindex.
