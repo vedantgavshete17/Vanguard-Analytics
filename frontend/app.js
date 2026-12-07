@@ -1,3 +1,5 @@
+const member = document.querySelector('meta[name="workspace-member"]')?.content;
+const storageKey = (key) => member && member !== "0" ? "vanguard.member." + member + "." + key : key;
 const byId = (id) => document.getElementById(id);
 const moneyFormatter = new Intl.NumberFormat("en-IN", { style: "currency", currency: "INR" });
 const money = (value) => value == null ? "Unavailable" : moneyFormatter.format(value);
@@ -333,6 +335,16 @@ function loadPortfolio() {
   });
 }
 
+function loadPaperTrades() {
+  return render("trade-rows", async () => {
+    const trades = await api("/portfolio/trades");
+    return [table(["Stock", "Side", "Shares", "Simulated price", "Price date", "Realized P/L"],
+      trades.map((trade) => [trade.symbol, trade.side === "buy" ? "Buy" : "Sell", trade.quantity,
+        money(trade.price), trade.as_of, trade.realized_pl == null ? "—" : money(trade.realized_pl)]),
+      "No simulated trades yet.")];
+  });
+}
+
 function loadAlerts() {
   return render("alert-rows", async () => {
     const data = await api("/alerts");
@@ -360,17 +372,20 @@ function loadReports() {
 }
 
 function reloadHoldings() {
-  return Promise.all([loadPortfolio(), loadReports()]);
+  return Promise.all([loadPortfolio(), loadPaperTrades(), loadReports()]);
 }
 
 function bindForm(id, path, reload) {
   const form = byId(id);
+  const requestId = form.elements.namedItem("request_id");
+  if (requestId) form.addEventListener("input", () => { requestId.value = ""; });
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
     const output = form.querySelector("output");
     const button = form.querySelector("button");
     output.textContent = "";
     button.disabled = true;
+    if (requestId && !requestId.value) requestId.value = crypto.randomUUID();
     const fields = Object.fromEntries(new FormData(form));
     for (const input of form.querySelectorAll("input[type=number]")) {
       fields[input.name] = input.valueAsNumber;
@@ -378,6 +393,7 @@ function bindForm(id, path, reload) {
     try {
       await api(path, "POST", fields);
       form.reset();
+      if (requestId) requestId.value = "";
       await reload();
     } catch (error) {
       output.textContent = error.message;
@@ -525,8 +541,8 @@ function setupPreferences() {
   defaultPeriod.replaceChildren(...Array.from(period.options, (option) => option.cloneNode(true)));
 
   try {
-    const storedProfile = JSON.parse(localStorage.getItem("vanguard.profile") || "null");
-    profile.elements.display_name.value = storedProfile?.display_name ?? localStorage.getItem("vanguard.displayName") ?? "";
+    const storedProfile = JSON.parse(localStorage.getItem(storageKey("vanguard.profile")) || "null");
+    profile.elements.display_name.value = storedProfile?.display_name ?? localStorage.getItem(storageKey("vanguard.displayName")) ?? "";
     for (const key of ["email", "focus", "experience"]) {
       profile.elements[key].value = storedProfile?.[key] ?? "";
     }
@@ -534,9 +550,9 @@ function setupPreferences() {
     // Dashboard controls remain available when browser storage is blocked.
   }
   try {
-    const preferences = JSON.parse(localStorage.getItem("vanguard.workspaceSettings") || "null");
+    const preferences = JSON.parse(localStorage.getItem(storageKey("vanguard.workspaceSettings")) || "null");
     const fields = [
-      [period, preferences?.chart_period ?? localStorage.getItem("vanguard.chartPeriod")],
+      [period, preferences?.chart_period ?? localStorage.getItem(storageKey("vanguard.chartPeriod"))],
       [landing, preferences?.landing_page],
       [density, preferences?.table_density],
     ];
@@ -552,7 +568,7 @@ function setupPreferences() {
   function save(form, key, value, message) {
     const output = form.querySelector("output");
     try {
-      localStorage.setItem(key, value);
+      localStorage.setItem(storageKey(key), value);
       output.textContent = message;
       return true;
     } catch {
@@ -683,6 +699,7 @@ for (const id of ["rank-filter", "rank-signal", "rank-sort"]) {
 setupNavigation(setupPreferences());
 bindForm("watch-form", "/watchlist", loadWatchlist);
 bindForm("portfolio-form", "/portfolio", reloadHoldings);
+bindForm("paper-trade-form", "/portfolio/trades", reloadHoldings);
 bindForm("alert-form", "/alerts", loadAlerts);
 byId("reload").addEventListener("click", loadDashboard);
 byId("history-symbol").addEventListener("change", loadHistory);
@@ -747,7 +764,10 @@ async function loadKiteRules() {
   }
 }
 
-byId("kite-connect").addEventListener("submit", (event) => {
+if (member && member !== "0") {
+  const panel = byId("kite-connect").closest("details");
+  panel.hidden = true;
+} else byId("kite-connect").addEventListener("submit", (event) => {
   event.preventDefault();
   kiteToken = new FormData(event.currentTarget).get("token");
   event.currentTarget.reset();

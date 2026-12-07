@@ -2,12 +2,13 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta name="workspace-member" content="{{workspace_storage_key}}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics</title>
   <link rel="stylesheet" href="/assets/styles.css?v=market-model">
-  <script src="/assets/app.js?v=market-model" defer></script>
+  <script src="/assets/app.js?v=workspace-accounts" defer></script>
 </head>
-<body>
+<body data-member="{{workspace_member}}">
   <header class="workspace-header">
     <a href="#market" class="brand">Vanguard <span>Analytics</span></a>
     <button id="quick-open" type="button" aria-haspopup="dialog">Quick search</button>
@@ -74,8 +75,22 @@
     </section>
     <section hidden id="portfolio" aria-labelledby="portfolio-title">
       <h2 id="portfolio-title">Simulated portfolio</h2>
+      <p>Practice buying and selling at the latest cached close. Real trades are placed separately in <a href="https://kite.zerodha.com/" target="_blank" rel="noopener noreferrer">Zerodha Kite</a>.</p>
+      <form id="paper-trade-form">
+        <input type="hidden" name="request_id">
+        <label>Stock<select class="symbol" name="symbol" required></select></label>
+        <label>Side<select name="side"><option value="buy">Buy</option><option value="sell">Sell</option></select></label>
+        <label>Shares<input name="quantity" type="number" min="1" max="1000000" step="1" required></label>
+        <button>Record simulated trade</button><output role="status"></output>
+      </form>
+      <details>
+        <summary>Add an existing simulated holding</summary>
       <form id="portfolio-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><label>Quantity<input name="quantity" type="number" step="any" required></label><label>Average cost (INR)<input name="average_cost" type="number" step="any" required></label><button>Add position</button><output></output></form>
+      </details>
+      <h3>Holdings</h3>
       <div id="position-rows" aria-live="polite">Loading positions…</div>
+      <h3>Simulated trade history</h3>
+      <div id="trade-rows" aria-live="polite">Loading simulated trades…</div>
     </section>
     <section hidden id="alerts" aria-labelledby="alerts-title">
       <h2 id="alerts-title">Price alerts</h2>

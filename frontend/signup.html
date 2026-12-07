@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Create account | Vanguard Analytics</title>
+  <link rel="stylesheet" href="/assets/styles.css?v=workspace-accounts">
+</head>
+<body class="login-page">
+  <main class="login-card">
+    <div class="brand">Vanguard <span>Analytics</span></div>
+    <h1>Create an account</h1>
+    <p>Your watchlist, paper trades, and alerts are stored in your own workspace.</p>
+    <p class="login-message" role="alert">{{message}}</p>
+    <form method="post" action="/signup">
+      <label>Email<input name="email" type="email" autocomplete="username" maxlength="254" required autofocus></label>
+      <label>Password<input name="password" type="password" autocomplete="new-password" minlength="12" maxlength="512" required></label>
+      <label>Confirm password<input name="confirm" type="password" autocomplete="new-password" minlength="12" maxlength="512" required></label>
+      <button type="submit">Create account</button>
+    </form>
+    <a class="login-alternative" href="/login">Already have an account? Sign in</a>
+  </main>
+</body>
+</html>

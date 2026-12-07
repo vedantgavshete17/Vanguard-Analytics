@@ -10,7 +10,7 @@
   <main class="login-card">
     <div class="brand">Vanguard <span>Analytics</span></div>
     <h1>Sign in</h1>
-    <p>Access your stock analytics workspace.</p>
+    <p>{{sign_in_hint}}</p>
     <p class="login-message" role="alert">{{message}}</p>
     <form method="post" action="/login">
       <label>Email or setup username<input name="username" autocomplete="username" maxlength="254" required autofocus></label>
@@ -18,6 +18,7 @@
       <button type="submit">Sign in</button>
     </form>
     {{google}}
+    <a class="login-alternative" href="/signup">Create an account</a>
   </main>
 </body>
 </html>
