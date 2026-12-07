@@ -1,6 +1,7 @@
 import json
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -15,10 +16,49 @@ from ml_engine.indicators import add_indicators
 from ml_engine.prediction import evaluate_direction
 
 
+@pytest.fixture(autouse=True)
+def login_credentials(monkeypatch):
+    monkeypatch.setenv("VANGUARD_LOGIN_USERNAME", "test-user")
+    monkeypatch.setenv("VANGUARD_LOGIN_PASSWORD", "test-password")
+
+
+@contextmanager
+def authenticated_client(engine):
+    with TestClient(backend.create_app(engine)) as client:
+        result = client.post("/login", data={"username": "test-user", "password": "test-password"},
+                             follow_redirects=False)
+        assert result.status_code == 303
+        assert result.headers["location"] == "/"
+        yield client
+
+
+def test_dashboard_requires_login(tmp_path):
+    engine = make_engine(tmp_path / "auth.sqlite3")
+    with TestClient(backend.create_app(engine)) as client:
+        assert client.get("/", follow_redirects=False).headers["location"] == "/login"
+        assert "Sign in" in client.get("/login").text
+        assert client.get("/api/stocks").status_code == 401
+        assert client.get("/openapi.json", follow_redirects=False).headers["location"] == "/login"
+        rejected = client.post("/login", data={"username": "test-user", "password": "wrong"},
+                               follow_redirects=False)
+        assert rejected.headers["location"] == "/login?status=invalid"
+        assert client.get("/api/stocks").status_code == 401
+        credentials = {"username": "test-user", "password": "test-password"}
+        assert client.post("/login", data=credentials, headers={"Origin": "https://other.test"}).status_code == 403
+        signed_in = client.post("/login", data=credentials, follow_redirects=False)
+        cookie = signed_in.headers["set-cookie"].lower()
+        assert "httponly" in cookie and "samesite=strict" in cookie
+        assert client.get("/api/health").status_code == 200
+        assert client.post("/logout", follow_redirects=False).headers["location"] == "/login"
+        client.cookies.set("vanguard_session", signed_in.cookies["vanguard_session"])
+        assert client.get("/api/health").status_code == 401
+    engine.dispose()
+
+
 @pytest.fixture
 def client(tmp_path):
     engine = make_engine(tmp_path / "test.sqlite3")
-    with TestClient(backend.create_app(engine)) as test_client:
+    with authenticated_client(engine) as test_client:
         yield test_client
     engine.dispose()
 
@@ -27,7 +67,7 @@ def test_market_contract_and_dashboard(client):
     assert client.get("/api/health").json() == {"status": "ok"}
     assert "/api/stocks/{symbol}/history" in client.get("/openapi.json").json()["paths"]
     assert client.get("/docs").status_code == 200
-    assert "NSE workspace" in client.get("/").text
+    assert "NSE market overview" in client.get("/").text
     assert "loadDashboard" in client.get("/assets/app.js").text
     quotes = client.get("/api/stocks").json()
     assert len(quotes) == 20
@@ -96,12 +136,16 @@ def test_indicator_fixture_and_chronological_model(client):
     assert model["train_end"] < model["test_start"] <= model["test_end"] < model["target_end"]
     assert 0 <= model["accuracy"] <= 1
     assert 0 <= model["baseline_accuracy"] <= 1
+    history = client.get("/api/stocks/TCS/history?period=1mo").json()
+    assert model["forecast"]["as_of"] == history["as_of"] == model["target_end"]
+    assert model["forecast"]["direction"] in {"up", "flat_or_down"}
+    assert model["forecast"]["train_samples"] >= model["train_samples"] + model["test_samples"]
 
 
 def test_watchlist_portfolio_and_restart(tmp_path):
     database = tmp_path / "persistent.sqlite3"
     engine = make_engine(database)
-    with TestClient(backend.create_app(engine)) as client:
+    with authenticated_client(engine) as client:
         assert client.post("/api/watchlist", json={"symbol": " tcs "}).status_code == 201
         assert client.post("/api/watchlist", json={"symbol": "TCS"}).status_code == 409
         assert client.post("/api/watchlist", json={"symbol": "UNKNOWN"}).status_code == 422
@@ -114,7 +158,7 @@ def test_watchlist_portfolio_and_restart(tmp_path):
     engine.dispose()
 
     engine = make_engine(database)
-    with TestClient(backend.create_app(engine)) as client:
+    with authenticated_client(engine) as client:
         assert client.get("/api/watchlist").json() == [{"symbol": "TCS"}]
         row, = client.get("/api/portfolio").json()
         assert row["cost_basis"] == 250
@@ -155,3 +199,27 @@ def test_alert_crossings_concurrent_evaluation_and_deletion(client, monkeypatch)
     assert len(alerts["events"]) == 3
     assert client.delete(f"/api/alerts/{alerts['alerts'][0]['id']}").status_code == 200
     assert len(client.get("/api/alerts").json()["events"]) == 1
+
+
+def test_simulated_trades_are_atomic_and_replay_safe(client):
+    from uuid import uuid4
+
+    path = "/api/portfolio/trades"
+    quote = client.get("/api/stocks/TCS").json()
+    buy = {"symbol": "TCS", "side": "buy", "quantity": 3, "request_id": str(uuid4())}
+    fill = client.post(path, json=buy)
+    assert fill.status_code == 201
+    assert (fill.json()["price"], fill.json()["as_of"]) == (quote["price"], quote["as_of"])
+    assert client.post(path, json=buy).json() == fill.json()
+    assert client.post(path, json={**buy, "quantity": 4}).status_code == 409
+    assert client.get("/api/portfolio").json()[0]["quantity"] == 3
+
+    sell = {**buy, "side": "sell", "quantity": 4, "request_id": str(uuid4())}
+    assert client.post(path, json=sell).status_code == 409
+    assert len(client.get(path).json()) == 1
+    sell["quantity"] = 2
+    sold = client.post(path, json=sell)
+    assert sold.status_code == 201
+    assert sold.json()["realized_pl"] == 0
+    assert client.get("/api/portfolio").json()[0]["quantity"] == 1
+    assert [trade["side"] for trade in client.get(path).json()] == ["sell", "buy"]

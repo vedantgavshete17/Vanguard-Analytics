@@ -1,4 +1,5 @@
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -23,6 +24,12 @@ class SymbolInput(BaseModel):
 class PositionInput(SymbolInput):
     quantity: PositiveAmount
     average_cost: PositiveAmount
+
+
+class PaperTradeInput(SymbolInput):
+    side: Literal["buy", "sell"]
+    quantity: Annotated[int, Field(strict=True, gt=0, le=1_000_000)]
+    request_id: UUID
 
 
 class AlertInput(SymbolInput):

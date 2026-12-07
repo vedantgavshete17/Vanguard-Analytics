@@ -1,23 +1,29 @@
 """Local JSON API and same-origin dashboard."""
 
+import asyncio
 import os
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, insert, select, update
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
 from backend.database import ROOT, alert_events, alerts, default_engine, metadata, positions, watchlist
+from backend.kite_stop_loss import kite_router, kite_settings, run_worker
+from backend.login import install_login
+from backend.owner_credentials import credentials
+from backend.paper_trading import trade_router
 from backend.schemas import (
     AlertInput, HistoryResponse, PositionInput, Quote, ScreenerRow, SymbolInput,
 )
+from backend.workspaces import Workspaces
 from market_data import STOCKS, get_all_quotes, get_history, get_stock_quote
 from ml_engine.prediction import evaluate_direction
 from ml_engine.ranking import rank_stocks
@@ -62,7 +68,7 @@ def portfolio_rows(connection):
     return result
 
 
-def evaluate_alerts(engine):
+def evaluate_alerts(engine, quote_source=quote_or_none):
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
         active_alerts = connection.execute(select(alerts).where(alerts.c.active)).mappings().all()
@@ -70,7 +76,7 @@ def evaluate_alerts(engine):
         for alert in active_alerts:
             symbol = alert["symbol"]
             if symbol not in quotes:
-                quotes[symbol] = quote_or_none(symbol)
+                quotes[symbol] = quote_source(symbol)
             quote = quotes[symbol]
             if quote is None or (alert["last_as_of"] and quote["as_of"] <= alert["last_as_of"]):
                 continue
@@ -96,15 +102,36 @@ def screener_results():
     } for row in rows]
 
 
-def create_app(engine=None):
+def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo=False):
     engine = default_engine() if engine is None else engine
+    auth_database = engine if auth_engine is None else auth_engine
+    workspaces = Workspaces(engine)
+
+    kite, kite_access, kite_live = kite_settings()
 
     @asynccontextmanager
     async def lifespan(_app):
         metadata.create_all(engine)
-        yield
+        if auth_engine is not None:
+            metadata.create_all(auth_database)
+        stop = asyncio.Event()
+        worker = asyncio.create_task(run_worker(engine, kite, kite_live, stop)) if kite else None
+        try:
+            yield
+        finally:
+            if worker:
+                stop.set()
+                await worker
+                kite.client.close()
+            workspaces.dispose()
 
     app = FastAPI(title="Vanguard Analytics", version="0.1.0", lifespan=lifespan)
+    app.state.workspaces = workspaces
+    app.include_router(kite_router(
+        engine, kite_access, kite.account if kite else None, kite_live,
+        workspace_for=workspaces.for_request, allow_members=demo and not kite_live,
+    ))
+
     @app.exception_handler(RequestValidationError)
     async def invalid_request(_request, error):
         return JSONResponse(status_code=422, content={"detail": [
@@ -118,6 +145,9 @@ def create_app(engine=None):
             CORSMiddleware, allow_origins=[origin],
             allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"],
         )
+
+    app.include_router(trade_router(engine, workspace_for=workspaces.for_request))
+    install_login(app, auth_database, demo=demo, linked_owner=auth_engine is not None)
 
     @app.get("/api/health")
     def health():
@@ -169,68 +199,68 @@ def create_app(engine=None):
         return screener_results()
 
     @app.get("/api/watchlist")
-    def list_watchlist():
-        with engine.connect() as connection:
+    def list_watchlist(request: Request):
+        with workspaces.for_request(request).connect() as connection:
             return [dict(row) for row in connection.execute(select(watchlist).order_by(watchlist.c.symbol)).mappings()]
 
     @app.post("/api/watchlist", status_code=201)
-    def add_watchlist(body: SymbolInput):
-        with engine.begin() as connection:
+    def add_watchlist(body: SymbolInput, request: Request):
+        with workspaces.for_request(request).begin() as connection:
             result = connection.execute(sqlite_insert(watchlist).values(symbol=body.symbol).on_conflict_do_nothing())
             if not result.rowcount:
                 raise HTTPException(409, "Symbol is already on the watchlist")
         return body
 
-    def remove(table, predicate):
-        with engine.begin() as connection:
+    def remove(request, table, predicate):
+        with workspaces.for_request(request).begin() as connection:
             if not connection.execute(delete(table).where(predicate)).rowcount:
                 raise HTTPException(404, "Resource not found")
         return {"removed": True}
 
     @app.delete("/api/watchlist/{symbol}")
-    def remove_watchlist(symbol: str):
-        return remove(watchlist, watchlist.c.symbol == supported_symbol(symbol))
+    def remove_watchlist(symbol: str, request: Request):
+        return remove(request, watchlist, watchlist.c.symbol == supported_symbol(symbol))
 
     @app.get("/api/portfolio")
-    def portfolio():
-        with engine.connect() as connection:
+    def portfolio(request: Request):
+        with workspaces.for_request(request).connect() as connection:
             return portfolio_rows(connection)
 
     @app.post("/api/portfolio", status_code=201)
-    def add_position(body: PositionInput):
-        with engine.begin() as connection:
+    def add_position(body: PositionInput, request: Request):
+        with workspaces.for_request(request).begin() as connection:
             row_id = connection.execute(insert(positions).values(**body.model_dump())).inserted_primary_key[0]
         return {"id": row_id, **body.model_dump()}
 
     @app.delete("/api/portfolio/{id}")
-    def remove_position(id: int):
-        return remove(positions, positions.c.id == id)
+    def remove_position(id: int, request: Request):
+        return remove(request, positions, positions.c.id == id)
 
     @app.get("/api/alerts")
-    def list_alerts():
-        with engine.connect() as connection:
+    def list_alerts(request: Request):
+        with workspaces.for_request(request).connect() as connection:
             rows = [dict(row) for row in connection.execute(select(alerts).order_by(alerts.c.id)).mappings()]
             events = [dict(row) for row in connection.execute(select(alert_events).order_by(alert_events.c.id.desc())).mappings()]
         return {"alerts": rows, "events": events}
 
     @app.post("/api/alerts", status_code=201)
-    def add_alert(body: AlertInput):
-        with engine.begin() as connection:
+    def add_alert(body: AlertInput, request: Request):
+        with workspaces.for_request(request).begin() as connection:
             row_id = connection.execute(insert(alerts).values(**body.model_dump())).inserted_primary_key[0]
         return {"id": row_id, **body.model_dump(), "active": True}
 
     @app.post("/api/alerts/evaluate")
-    def evaluate():
-        evaluate_alerts(engine)
-        return list_alerts()
+    def evaluate(request: Request):
+        evaluate_alerts(workspaces.for_request(request), alert_quote)
+        return list_alerts(request)
 
     @app.delete("/api/alerts/{id}")
-    def remove_alert(id: int):
-        return remove(alerts, alerts.c.id == id)
+    def remove_alert(id: int, request: Request):
+        return remove(request, alerts, alerts.c.id == id)
 
     @app.get("/api/reports")
-    def reports():
-        holdings = portfolio()
+    def reports(request: Request):
+        holdings = portfolio(request)
         ranked = rank_stocks()
         valued = [row for row in holdings if row["market_value"] is not None]
         return {
@@ -244,8 +274,12 @@ def create_app(engine=None):
         }
 
     @app.get("/", include_in_schema=False)
-    def dashboard():
-        return FileResponse(ROOT / "frontend" / "index.html")
+    def dashboard(request: Request):
+        page = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8-sig")
+        member_id = request.state.member_id
+        storage_key = credentials(auth_database, member_id)["storage_key"] if member_id else "0"
+        return HTMLResponse(page.replace("{{workspace_member}}", str(member_id))
+                            .replace("{{workspace_storage_key}}", storage_key))
 
     app.mount("/assets", StaticFiles(directory=ROOT / "frontend", check_dir=False), name="assets")
     return app

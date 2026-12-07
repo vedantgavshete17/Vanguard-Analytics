@@ -23,6 +23,19 @@ positions = Table(
     Column("average_cost", Float, nullable=False),
     CheckConstraint("quantity > 0 AND average_cost > 0"),
 )
+paper_trades = Table(
+    "paper_trade", metadata,
+    Column("id", Integer, primary_key=True),
+    Column("request_id", String, nullable=False, unique=True),
+    Column("symbol", String, nullable=False),
+    Column("side", String, nullable=False),
+    Column("quantity", Integer, nullable=False),
+    Column("price", Float, nullable=False),
+    Column("as_of", String, nullable=False),
+    Column("created_at", String, nullable=False),
+    Column("realized_pl", Float),
+    CheckConstraint("side IN ('buy', 'sell') AND quantity > 0 AND price > 0"),
+)
 alerts = Table(
     "alert", metadata,
     Column("id", Integer, primary_key=True),
