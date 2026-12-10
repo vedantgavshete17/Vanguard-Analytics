@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
   <link rel="stylesheet" href="/assets/styles.css?v=workspace-accounts">
-  <script src="/assets/app.js?v=position-alerts" defer></script>
+  <script src="/assets/app.js?v=validation-health" defer></script>
 </head>
 <body data-member="{{workspace_member}}">
   <header class="workspace-header">
@@ -48,6 +48,16 @@
       <time id="demo-feed-time"></time>
       <span>Simulated orders only</span>
     </div>
+    <details class="demo-guide">
+      <summary>Reviewer walkthrough</summary>
+      <ol>
+        <li><a href="#market">Market</a> ? select TCS and open Model outlook and validation.</li>
+        <li><a href="#settings">Settings</a> ? save a paper drop percentage to enable monitoring.</li>
+        <li><a href="#portfolio">Portfolio</a> ? buy one simulated TCS share.</li>
+        <li><a href="#alerts">Alerts</a> ? verify the holding is monitored. For a separate countdown example, enter reviewer-demo in the simulated Kite panel and arm a TCS alert above 99 with a stop at 95 and a limit at 94.</li>
+      </ol>
+      <p>The demo uses synthetic prices. All trades and broker submissions are simulated.</p>
+    </details>
     <div class="intro"><div><h1>NSE market overview</h1><p>Daily prices in INR · Cached market data</p></div><button id="reload">Reload cached data</button>
       <dl id="market-stats" class="market-stats" aria-label="Cached market summary" hidden></dl>
     </div>
@@ -58,6 +68,7 @@
           <label>Period<select id="history-period"><option value="1mo">1 month</option><option value="3mo" selected>3 months</option><option value="6mo">6 months</option><option value="1y">1 year</option><option value="2y">2 years</option><option value="max">All cached</option></select></label>
         </div>
       </div>
+      <p id="market-data-context">Loading data source and date?</p>
       <div class="market-layout">
         <div class="market-chart">
           <div id="history-view" aria-live="polite">Loading history…</div>
@@ -106,6 +117,7 @@
       <button id="evaluate">Check alerts now</button>
       <h3>Automatic position alerts</h3>
       <p>Set your drop percentage in <a href="#settings">Settings</a>. Alerts appear here while the server is running.</p>
+      <p id="position-alert-health">Checking monitoring status?</p>
       <div id="position-alert-rows" aria-live="polite"></div>
       <div id="alert-rows" aria-live="polite">Loading alerts…</div>
       <details>
