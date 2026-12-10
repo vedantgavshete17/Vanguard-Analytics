@@ -223,3 +223,54 @@ def test_simulated_trades_are_atomic_and_replay_safe(client):
     assert sold.json()["realized_pl"] == 0
     assert client.get("/api/portfolio").json()[0]["quantity"] == 1
     assert [trade["side"] for trade in client.get(path).json()] == ["sell", "buy"]
+
+
+def test_automatic_paper_alert_follows_open_position(tmp_path, monkeypatch):
+    from uuid import uuid4
+    from backend.position_alerts import evaluate_paper
+
+    engine = make_engine(tmp_path / "automatic.sqlite3")
+    with authenticated_client(engine) as client:
+        path = "/api/position-alerts"
+        assert client.post(path, json={"paper": 5, "kite": None}).status_code == 200
+        trade = {"symbol": "TCS", "quantity": 1, "side": "buy", "request_id": str(uuid4())}
+        assert client.post("/api/portfolio/trades", json=trade).status_code == 201
+        [monitor] = client.get(path).json()["monitors"]
+        assert monitor["source"] == "Paper"
+        evaluate_paper(engine, lambda _: monitor["threshold"] * .99)
+        evaluate_paper(engine, lambda _: monitor["threshold"] * .99)
+        assert len(client.get(path).json()["events"]) == 1
+        assert client.post("/api/portfolio/trades", json={
+            **trade, "side": "sell", "request_id": str(uuid4()),
+        }).status_code == 201
+        assert client.get(path).json()["monitors"] == []
+    engine.dispose()
+
+
+def test_kite_monitor_reads_open_positions_without_trading(tmp_path):
+    from backend.database import metadata
+    from backend.position_alerts import evaluate_kite, events, monitors, settings
+
+    engine = make_engine(tmp_path / "kite-monitor.sqlite3")
+    metadata.create_all(engine)
+    with engine.begin() as connection:
+        connection.execute(settings.insert().values(id=1, kite=5))
+    broker = Mock(account="ACCOUNT")
+    position = {"tradingsymbol": "TCS", "exchange": "NSE", "product": "MIS", "quantity": 2, "average_price": 100}
+    holding = {"tradingsymbol": "INFY", "exchange": "NSE", "discrepancy": False, "quantity": 2,
+               "t1_quantity": 0, "used_quantity": 0, "average_price": 100}
+    responses = {"/user/profile": {"user_id": "ACCOUNT"}, "/portfolio/holdings": [holding],
+                 "/portfolio/positions": {"net": [position]}}
+    broker.request.side_effect = responses.__getitem__
+    broker.quote.return_value = 94
+    evaluate_kite(engine, broker)
+    evaluate_kite(engine, broker)
+    responses["/portfolio/positions"] = {"net": []}
+    evaluate_kite(engine, broker)
+    with engine.connect() as connection:
+        assert connection.execute(events.select()).all()[0].observed_price == 94
+        assert len(connection.execute(events.select()).all()) == 2
+        assert [row.source for row in connection.execute(monitors.select())] == ["Kite delivery"]
+    broker.submit.assert_not_called()
+    assert all(len(call.args) == 1 and not call.kwargs for call in broker.request.call_args_list)
+    engine.dispose()

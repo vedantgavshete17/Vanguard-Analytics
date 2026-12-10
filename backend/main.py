@@ -20,6 +20,7 @@ from backend.kite_stop_loss import kite_router, kite_settings, run_worker
 from backend.login import install_login
 from backend.owner_credentials import credentials
 from backend.paper_trading import trade_router
+from backend.position_alerts import position_alert_router, run_position_alerts
 from backend.schemas import (
     AlertInput, HistoryResponse, PositionInput, Quote, ScreenerRow, SymbolInput,
 )
@@ -116,11 +117,13 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
             metadata.create_all(auth_database)
         stop = asyncio.Event()
         worker = asyncio.create_task(run_worker(engine, kite, kite_live, stop)) if kite else None
+        monitoring = asyncio.create_task(run_position_alerts(workspaces, alert_quote, None if demo else kite, stop))
         try:
             yield
         finally:
+            stop.set()
+            await monitoring
             if worker:
-                stop.set()
                 await worker
                 kite.client.close()
             workspaces.dispose()
@@ -146,7 +149,8 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
             allow_methods=["GET", "POST", "DELETE"], allow_headers=["Content-Type"],
         )
 
-    app.include_router(trade_router(engine, workspace_for=workspaces.for_request))
+    app.include_router(trade_router(engine, workspace_for=workspaces.for_request, alert_quote=alert_quote))
+    app.include_router(position_alert_router(workspaces.for_request, bool(kite) and not demo, alert_quote))
     install_login(app, auth_database, demo=demo, linked_owner=auth_engine is not None)
 
     @app.get("/api/health")
