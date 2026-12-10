@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics</title>
   <link rel="stylesheet" href="/assets/styles.css?v=market-model">
-  <script src="/assets/app.js?v=position-alerts" defer></script>
+  <script src="/assets/app.js?v=validation-health" defer></script>
 </head>
 <body data-member="{{workspace_member}}">
   <header class="workspace-header">
@@ -51,6 +51,7 @@
           <label>Period<select id="history-period"><option value="1mo">1 month</option><option value="3mo" selected>3 months</option><option value="6mo">6 months</option><option value="1y">1 year</option><option value="2y">2 years</option><option value="max">All cached</option></select></label>
         </div>
       </div>
+      <p id="market-data-context">Loading data source and date?</p>
       <div class="market-layout">
         <div class="market-chart">
           <div id="history-view" aria-live="polite">Loading history…</div>
@@ -98,6 +99,7 @@
       <button id="evaluate">Evaluate cached closes</button>
       <h3>Automatic position alerts</h3>
       <p>Set your drop percentage in <a href="#settings">Settings</a>. Alerts appear here while the server is running.</p>
+      <p id="position-alert-health">Checking monitoring status?</p>
       <div id="position-alert-rows" aria-live="polite"></div>
       <div id="alert-rows" aria-live="polite">Loading alerts…</div>
       <details>

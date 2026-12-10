@@ -249,11 +249,18 @@ function loadHistory() {
     return;
   }
   selectQuote(symbol);
+  byId("market-data-context").textContent = "Loading data source and date?";
   const period = byId("history-period").value;
   return Promise.all([
     render("history-view", async () => {
       const data = await api("/stocks/" + symbol + "/history?period=" + period);
       if (!data.records.length) return [element("p", "No historical sessions in this period.")];
+      if (byId("history-symbol").value === symbol && byId("history-period").value === period) {
+        const source = data.source.includes("synthetic") ? "Synthetic daily history" : "Cached daily market history";
+        const age = Math.max(0, Math.floor((Date.now() - Date.parse(data.as_of + "T00:00:00+05:30")) / 86400000));
+        byId("market-data-context").textContent = source + " through " + data.as_of
+          + (age ? " ? " + age + " calendar days old" : "") + ".";
+      }
       const details = element("details");
       details.append(element("summary", "View OHLCV records"));
       details.append(table(["Date", "Open", "High", "Low", "Close", "Volume"],
@@ -266,13 +273,25 @@ function loadHistory() {
       const data = await api("/stocks/" + symbol + "/model");
       if (data.status !== "ok") return [element("p", "Model unavailable. " + data.reason)];
       const forecast = data.forecast;
+      const validation = data.walk_forward;
+      const evidence = validation ? [
+        element("h3", "Walk-forward validation"),
+        element("p", validation.test_samples + " test observations. Accuracy "
+          + percent(validation.model.accuracy) + " vs " + percent(validation.baseline.accuracy)
+          + " baseline. Balanced accuracy " + percent(validation.model.balanced_accuracy)
+          + " vs " + percent(validation.baseline.balanced_accuracy) + " baseline."),
+        table(["Test period", "Observations", "Model", "Baseline"], validation.folds.map(fold => [
+          fold.test_start + " to " + fold.test_end, fold.samples,
+          percent(fold.accuracy), percent(fold.baseline_accuracy),
+        ]), "No walk-forward folds."),
+      ] : [];
       const outlook = forecast ? [
         element("p", "Next-session estimate: " + (forecast.direction === "up" ? "Higher close" : "Flat or lower close"), "model-outlook"),
         element("p", "For the trading session after " + forecast.as_of + " (cached data)."),
       ] : [];
       return [...outlook, element("p", "Historical directional accuracy " + percent(data.accuracy)
         + " · Training-majority baseline " + percent(data.baseline_accuracy)),
-      element("p", data.test_samples + " held-out sessions, " + data.test_start + " to " + data.test_end + ".")];
+      element("p", data.test_samples + " held-out sessions, " + data.test_start + " to " + data.test_end + "."), ...evidence];
     }),
   ]);
 }
@@ -716,6 +735,30 @@ async function refreshPositionAlerts(showSettings = false) {
       byId("kite-auto-setting").hidden = !data.kite_available;
       positionSettings.elements.kite.disabled = !data.kite_available;
     }
+    const health = new Map(data.health.map(row => [row.source, row]));
+    const stamps = [];
+    for (const source of ["Paper", "Kite"]) {
+      if (source === "Kite" && !data.kite_available) {
+        if (!document.querySelector(".demo-notice") && member === "0") stamps.push("Kite connection unavailable.");
+        continue;
+      }
+      if (data.settings[source.toLowerCase()] == null) {
+        stamps.push(source + " monitoring is off.");
+        continue;
+      }
+      const row = health.get(source);
+      if (!row) {
+        stamps.push(source + " is waiting for its first check.");
+        continue;
+      }
+      const stale = data.server_time - row.last_check > data.poll_seconds * 3;
+      const status = stale ? "checks overdue" : ({ok: "checking", quotes_unavailable: "some quotes unavailable",
+        check_failed: "last check failed"})[row.status] || row.status;
+      const interruption = row.interruptions ? " ? " + row.interruptions + " recorded interruptions" : "";
+      const checked = " ? last check " + new Date(row.last_check * 1000).toLocaleString();
+      stamps.push(source + " " + status + checked + interruption + ".");
+    }
+    byId("position-alert-health").textContent = stamps.join(" ");
     const signature = JSON.stringify([data.monitors, data.events]);
     if (signature === positionAlertSignature) return;
     positionAlertSignature = signature;
@@ -728,6 +771,8 @@ async function refreshPositionAlerts(showSettings = false) {
         "No automatic alert events."),
     );
   } catch (error) {
+    byId("position-alert-health").textContent = error.message;
+    positionAlertSignature = undefined;
     byId("position-alert-rows").textContent = error.message;
     if (showSettings) positionSettings.querySelector("output").textContent = error.message;
   } finally {
