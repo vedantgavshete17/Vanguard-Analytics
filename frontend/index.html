@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
   <link rel="stylesheet" href="/assets/styles.css?v=workspace-accounts">
-  <script src="/assets/app.js?v=workspace-accounts" defer></script>
+  <script src="/assets/app.js?v=position-alerts" defer></script>
 </head>
 <body data-member="{{workspace_member}}">
   <header class="workspace-header">
@@ -104,6 +104,9 @@
       <form id="alert-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><label>Direction<select name="direction"><option value="above">At or above</option><option value="below">At or below</option></select></label><label>Threshold (INR)<input name="threshold" type="number" step="any" required></label><button>Add alert</button><output></output></form>
       <p id="demo-alert-quote">Price alerts check the simulated feed automatically.</p>
       <button id="evaluate">Check alerts now</button>
+      <h3>Automatic position alerts</h3>
+      <p>Set your drop percentage in <a href="#settings">Settings</a>. Alerts appear here while the server is running.</p>
+      <div id="position-alert-rows" aria-live="polite"></div>
       <div id="alert-rows" aria-live="polite">Loading alerts…</div>
       <details>
         <summary>Zerodha Kite stop-loss alerts</summary>
@@ -185,6 +188,15 @@
               </select></label>
             </div>
             <div class="profile-actions"><button>Save settings</button><output role="status"></output></div>
+          </form>
+        </section>
+        <section class="settings-card" aria-labelledby="position-alert-settings-title">
+          <h3 id="position-alert-settings-title">Automatic position alerts</h3>
+          <p>Enter a drop percentage from the account's average buy price. Leave a field blank to disable it.</p>
+          <form id="position-alert-settings">
+            <label>Paper positions (%)<input name="paper" type="number" min="0.01" max="99.99" step="any"></label>
+            <label id="kite-auto-setting" hidden>Kite positions (%)<input name="kite" type="number" min="0.01" max="99.99" step="any" disabled></label>
+            <button>Save alert settings</button><output role="status"></output>
           </form>
         </section>
         <section class="settings-card" aria-labelledby="security-settings-title">

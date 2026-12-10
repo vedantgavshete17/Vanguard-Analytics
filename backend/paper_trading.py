@@ -7,6 +7,7 @@ from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import delete, insert, select, update
 
 from backend.database import paper_trades, positions
+from backend.position_alerts import reconcile_paper
 from backend.schemas import PaperTradeInput
 from market_data import get_stock_quote
 
@@ -34,7 +35,7 @@ def sell_positions(connection, symbol, quantity, price):
     return float(realized)
 
 
-def trade_router(engine, workspace_for=None):
+def trade_router(engine, workspace_for=None, alert_quote=get_stock_quote):
     router = APIRouter(prefix="/api/portfolio/trades")
 
     @router.get("")
@@ -74,6 +75,7 @@ def trade_router(engine, workspace_for=None):
                 "created_at": datetime.now(timezone.utc).isoformat(), "realized_pl": realized,
             }
             result = connection.execute(insert(paper_trades).values(**record))
+            reconcile_paper(connection, alert_quote)
             return {**record, "id": result.inserted_primary_key[0]}
 
     return router

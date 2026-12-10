@@ -705,6 +705,66 @@ bindForm("watch-form", "/watchlist", loadWatchlist);
 bindForm("portfolio-form", "/portfolio", reloadHoldings);
 bindForm("paper-trade-form", "/portfolio/trades", reloadHoldings);
 bindForm("alert-form", "/alerts", loadAlerts);
+
+const positionSettings = byId("position-alert-settings");
+let positionAlertSignature;
+let checkingPositionAlerts = false;
+
+async function refreshPositionAlerts(showSettings = false) {
+  if (checkingPositionAlerts) return;
+  checkingPositionAlerts = true;
+  try {
+    const data = await api("/position-alerts");
+    if (showSettings) {
+      for (const source of ["paper", "kite"]) positionSettings.elements[source].value = data.settings[source] ?? "";
+      byId("kite-auto-setting").hidden = !data.kite_available;
+      positionSettings.elements.kite.disabled = !data.kite_available;
+    }
+    const signature = JSON.stringify([data.monitors, data.events]);
+    if (signature === positionAlertSignature) return;
+    positionAlertSignature = signature;
+    byId("position-alert-rows").replaceChildren(
+      table(["Stock", "Source", "Threshold", "Status"],
+        data.monitors.map(row => [row.symbol, row.source, money(row.threshold), row.triggered ? "Triggered" : "Monitoring"]),
+        "No open positions are being monitored."),
+      table(["Stock", "Source", "Alert price", "Recorded at"],
+        data.events.map(row => [row.symbol, row.source, money(row.observed_price), new Date(row.triggered_at).toLocaleString()]),
+        "No automatic alert events."),
+    );
+  } catch (error) {
+    byId("position-alert-rows").textContent = error.message;
+    if (showSettings) positionSettings.querySelector("output").textContent = error.message;
+  } finally {
+    checkingPositionAlerts = false;
+  }
+}
+
+positionSettings.addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const output = positionSettings.querySelector("output");
+  const button = positionSettings.querySelector("button");
+  button.disabled = true;
+  try {
+    await api("/position-alerts", "POST", Object.fromEntries(["paper", "kite"].map(source => {
+      const field = positionSettings.elements[source];
+      return [source, field.disabled || !field.value ? null : field.valueAsNumber];
+    })));
+    output.textContent = "Alert settings saved.";
+    await refreshPositionAlerts();
+  } catch (error) {
+    output.textContent = error.message;
+  } finally {
+    button.disabled = false;
+  }
+});
+
+void refreshPositionAlerts(true);
+window.addEventListener("hashchange", () => {
+  if (location.hash === "#alerts") void refreshPositionAlerts();
+});
+setInterval(() => {
+  if (location.hash === "#alerts") void refreshPositionAlerts();
+}, 5000);
 byId("reload").addEventListener("click", loadDashboard);
 byId("history-symbol").addEventListener("change", loadHistory);
 byId("history-period").addEventListener("change", loadHistory);
