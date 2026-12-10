@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import time
 from datetime import datetime, timezone
 from decimal import Decimal, InvalidOperation
 from typing import Annotated
@@ -15,6 +16,7 @@ from backend.database import metadata, positions
 from market_data import STOCKS
 
 logger = logging.getLogger(__name__)
+POLL_SECONDS = 10
 
 settings = Table("position_alert_settings", metadata,
     Column("id", Integer, primary_key=True), Column("paper", Float), Column("kite", Float))
@@ -26,6 +28,30 @@ events = Table("position_alert_event", metadata,
     Column("id", Integer, primary_key=True), Column("source", String, nullable=False),
     Column("symbol", String, nullable=False), Column("threshold", Float, nullable=False),
     Column("observed_price", Float, nullable=False), Column("triggered_at", String, nullable=False))
+
+
+health = Table("position_alert_health", metadata,
+    Column("source", String, primary_key=True), Column("last_check", Float, nullable=False),
+    Column("last_success", Float), Column("status", String, nullable=False),
+    Column("interruptions", Integer, nullable=False), Column("last_interruption", Float),
+)
+
+
+def record_check(engine, source, status):
+    now = time.time()
+    with engine.begin() as connection:
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        previous = connection.execute(select(health).where(health.c.source == source)).mappings().first()
+        interrupted = bool(previous and now - previous["last_check"] > 3 * POLL_SECONDS)
+        values = {
+            "last_check": now,
+            "last_success": now if status == "ok" else previous["last_success"] if previous else None,
+            "status": status,
+            "interruptions": (previous["interruptions"] if previous else 0) + int(interrupted),
+            "last_interruption": now if interrupted else previous["last_interruption"] if previous else None,
+        }
+        connection.execute(sqlite_insert(health).values(source=source, **values)
+            .on_conflict_do_update(index_elements=[health.c.source], set_=values))
 
 
 class PositionAlertSettings(BaseModel):
@@ -83,13 +109,15 @@ def reconcile_paper(connection, quote):
     if drop is None:
         return
     holdings = paper_positions(connection)
-    sync(connection, "Paper", holdings, drop, {symbol: price_or_none(quote, symbol) for symbol in holdings})
+    quotes = {symbol: price_or_none(quote, symbol) for symbol in holdings}
+    sync(connection, "Paper", holdings, drop, quotes)
+    return "quotes_unavailable" if any(price is None for price in quotes.values()) else "ok"
 
 
 def evaluate_paper(engine, quote):
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        reconcile_paper(connection, quote)
+        return reconcile_paper(connection, quote)
 
 
 def kite_positions(kite):
@@ -129,25 +157,32 @@ def evaluate_kite(engine, kite):
         if drop is not None:
             for source, holdings in snapshots.items():
                 sync(connection, source, holdings, drop, quotes)
+            return "quotes_unavailable" if any(price is None for price in quotes.values()) else "ok"
 
 
 async def run_position_alerts(workspaces, quote, kite, stop):
+    def check(engine, source, evaluate):
+        try:
+            status = evaluate()
+        except Exception as error:
+            logger.warning("%s position monitoring failed (%s)", source, type(error).__name__)
+            status = "check_failed"
+        if status:
+            try:
+                record_check(engine, source, status)
+            except Exception:
+                logger.exception("Could not persist %s position monitoring health", source)
+
     def poll():
         for engine in workspaces.all():
-            try:
-                evaluate_paper(engine, quote)
-            except Exception:
-                logger.exception("Paper position monitoring failed")
+            check(engine, "Paper", lambda: evaluate_paper(engine, quote))
         if kite:
-            try:
-                evaluate_kite(workspaces.owner_engine, kite)
-            except Exception as error:
-                logger.warning("Kite position monitoring unavailable (%s)", type(error).__name__)
+            check(workspaces.owner_engine, "Kite", lambda: evaluate_kite(workspaces.owner_engine, kite))
 
     while not stop.is_set():
         await asyncio.to_thread(poll)
         try:
-            await asyncio.wait_for(stop.wait(), timeout=10)
+            await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
         except TimeoutError:
             pass
 
@@ -160,6 +195,9 @@ def position_alert_router(workspace_for, kite_available, quote):
         with workspace_for(request).connect() as connection:
             return {
                 "settings": preferences(connection), "kite_available": kite_available and not request.state.member_id,
+                "server_time": time.time(),
+                "poll_seconds": POLL_SECONDS,
+                "health": [dict(row) for row in connection.execute(select(health)).mappings()],
                 "monitors": [dict(row) for row in connection.execute(select(monitors)).mappings()],
                 "events": [dict(row) for row in connection.execute(select(events).order_by(events.c.id.desc()).limit(100)).mappings()],
             }

@@ -274,3 +274,33 @@ def test_kite_monitor_reads_open_positions_without_trading(tmp_path):
     broker.submit.assert_not_called()
     assert all(len(call.args) == 1 and not call.kwargs for call in broker.request.call_args_list)
     engine.dispose()
+
+
+def test_walk_forward_folds_do_not_overlap(client):
+    model = client.get("/api/stocks/TCS/model").json()
+    results = model["walk_forward"]
+    folds = results["folds"]
+    assert len(folds) == 4
+    assert sum(fold["samples"] for fold in folds) == results["test_samples"]
+    assert all(fold["train_target_end"] < fold["test_start"] for fold in folds)
+    assert all(a["test_end"] < b["test_start"] for a, b in zip(folds, folds[1:]))
+    assert 0 <= results["model"]["balanced_accuracy"] <= 1
+
+
+def test_alert_health_preserves_success_and_records_interruption(tmp_path, monkeypatch):
+    from backend.database import metadata
+    from backend import position_alerts as monitoring
+
+    engine = make_engine(tmp_path / "health.sqlite3")
+    metadata.create_all(engine)
+    clock = [100.0]
+    monkeypatch.setattr(monitoring, "time", SimpleNamespace(time=lambda: clock[0]))
+    monitoring.record_check(engine, "Paper", "ok")
+    clock[0] += 45
+    monitoring.record_check(engine, "Paper", "check_failed")
+    with engine.connect() as connection:
+        record = connection.execute(monitoring.health.select()).mappings().one()
+    assert record["last_success"] == 100
+    assert record["last_check"] == record["last_interruption"] == 145
+    assert record["status"] == "check_failed" and record["interruptions"] == 1
+    engine.dispose()

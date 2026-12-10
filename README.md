@@ -64,3 +64,13 @@ VANGUARD_KITE_LIVE defaults to false. Simulation reads Kite data and exercises t
 ```
 
 The tests use temporary databases and mocked provider responses. The [release checklist](docs/mvp_acceptance.md) describes the local demo checks and team approval items.
+
+## Automatic alert reliability
+
+Alerts shows the last background check, missing quotes or broker failures, and recorded gaps between checks. These records persist in the workspace database. A gap is detected on the next check. A gap does not imply that prices were observed during that time.
+
+For an independently supervised **read-only price-alert process**, set VANGUARD_POSITION_ALERT_WORKER=external for both processes and run the worker alongside the web service:
+
+    python -m backend.position_alert_worker
+
+Both processes must use the same persistent workspace database and workspace directory. Run one alert worker. The command does not submit orders. The owner?s separate Kite stop-loss order workflow still runs in the web process.

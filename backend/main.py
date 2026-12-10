@@ -117,12 +117,15 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
             metadata.create_all(auth_database)
         stop = asyncio.Event()
         worker = asyncio.create_task(run_worker(engine, kite, kite_live, stop)) if kite else None
-        monitoring = asyncio.create_task(run_position_alerts(workspaces, alert_quote, None if demo else kite, stop))
+        monitoring = None
+        if demo or os.getenv("VANGUARD_POSITION_ALERT_WORKER") != "external":
+            monitoring = asyncio.create_task(run_position_alerts(workspaces, alert_quote, None if demo else kite, stop))
         try:
             yield
         finally:
             stop.set()
-            await monitoring
+            if monitoring:
+                await monitoring
             if worker:
                 await worker
                 kite.client.close()
