@@ -6,7 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
   <link rel="stylesheet" href="/assets/styles.css?v=workspace-accounts">
-  <script src="/assets/app.js?v=validation-health" defer></script>
+  <script src="/assets/app.js?v=profit-review" defer></script>
 </head>
 <body data-member="{{workspace_member}}">
   <header class="workspace-header">
@@ -116,9 +116,21 @@
       <p id="demo-alert-quote">Price alerts check the simulated feed automatically.</p>
       <button id="evaluate">Check alerts now</button>
       <h3>Automatic position alerts</h3>
-      <p>Set your drop percentage in <a href="#settings">Settings</a>. Alerts appear here while the server is running.</p>
+      <p>Set gain or loss thresholds in <a href="#settings">Settings</a>. Profit alerts let you review a hypothetical purchase.</p>
       <p id="position-alert-health">Checking monitoring status?</p>
       <div id="position-alert-rows" aria-live="polite"></div>
+      <section id="position-review" aria-labelledby="position-review-title" hidden>
+        <h3 id="position-review-title" tabindex="-1">Review position</h3>
+        <p id="position-review-current"></p>
+        <p>Explore a hypothetical buy. This calculation excludes fees and never places an order.</p>
+        <form id="position-review-form">
+          <label>Additional shares<input name="quantity" type="number" min="1" max="1000000" step="1" value="1" required></label>
+          <label>Hypothetical price (INR)<input name="price" type="number" min="0.01" max="1000000000000" step="any" required></label>
+          <button type="submit">Calculate</button>
+          <button id="close-position-review" type="button">Close review</button>
+        </form>
+        <div id="position-review-result" aria-live="polite"></div>
+      </section>
       <div id="alert-rows" aria-live="polite">Loading alerts…</div>
       <details>
         <summary>Zerodha Kite stop-loss alerts</summary>
@@ -204,10 +216,12 @@
         </section>
         <section class="settings-card" aria-labelledby="position-alert-settings-title">
           <h3 id="position-alert-settings-title">Automatic position alerts</h3>
-          <p>Enter a drop percentage from the account's average buy price. Leave a field blank to disable it.</p>
+          <p>Enter gain or loss percentages from your average buy price. Leave a field blank to disable it.</p>
           <form id="position-alert-settings">
-            <label>Paper positions (%)<input name="paper" type="number" min="0.01" max="99.99" step="any"></label>
-            <label id="kite-auto-setting" hidden>Kite positions (%)<input name="kite" type="number" min="0.01" max="99.99" step="any" disabled></label>
+            <label>Paper loss (%)<input name="paper" type="number" min="0.01" max="99.99" step="any"></label>
+            <label id="kite-auto-setting" hidden>Kite loss (%)<input name="kite" type="number" min="0.01" max="99.99" step="any" disabled></label>
+            <label>Paper gain (%)<input name="paper_gain" type="number" min="0.01" max="1000" step="any"></label>
+            <label id="kite-gain-setting" hidden>Kite gain (%)<input name="kite_gain" type="number" min="0.01" max="1000" step="any" disabled></label>
             <button>Save alert settings</button><output role="status"></output>
           </form>
         </section>

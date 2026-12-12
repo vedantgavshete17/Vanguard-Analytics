@@ -153,6 +153,9 @@ def quote_preview(symbol: str):
 async def conference_only(request, call_next):
     response = await call_next(request)
     response.headers["X-Robots-Tag"] = "noindex, nofollow"
+    commit = os.getenv("RENDER_GIT_COMMIT", "")
+    if len(commit) == 40 and all(char in "0123456789abcdef" for char in commit):
+        response.headers["X-Vanguard-Commit"] = commit
     return response
 
 

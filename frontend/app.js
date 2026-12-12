@@ -726,6 +726,57 @@ bindForm("paper-trade-form", "/portfolio/trades", reloadHoldings);
 bindForm("alert-form", "/alerts", loadAlerts);
 
 const positionSettings = byId("position-alert-settings");
+const positionAlertFields = ["paper", "kite", "paper_gain", "kite_gain"];
+const reviewForm = byId("position-review-form");
+let reviewing;
+
+function renderPositionReview() {
+  if (!reviewing || !reviewForm.checkValidity()) return;
+  const added = reviewForm.elements.quantity.valueAsNumber;
+  const price = reviewForm.elements.price.valueAsNumber;
+  const shares = reviewing.quantity + added;
+  const addedCost = added * price;
+  const total = reviewing.quantity * reviewing.cost + addedCost;
+  byId("position-review-result").replaceChildren(table(
+    ["Total shares", "Average cost per share", "Total cost basis", "Additional capital", "Position value at scenario price"],
+    [[shares, money(total / shares), money(total), money(addedCost), money(shares * price)]],
+  ));
+}
+
+function reviewButton(event, positions) {
+  if (!event.source.endsWith(" (gain)")) return "";
+  const source = event.source.slice(0, -7);
+  const position = positions.find(row => row.source === source && row.symbol === event.symbol);
+  if (!position) return "";
+  const button = element("button", "Review position");
+  button.type = "button";
+  button.addEventListener("click", () => {
+    reviewing = position;
+    const observedPrice = position.price ?? event.observed_price;
+    const profit = (observedPrice - position.cost) * position.quantity;
+    const change = (observedPrice / position.cost - 1) * 100;
+    byId("position-review-current").textContent = position.symbol + " ? " + position.source + " ? "
+      + position.quantity + " shares at " + money(position.cost) + " average cost. "
+      + (position.price == null ? "Alert quote " : "Last observed quote ") + money(observedPrice)
+      + " ? Estimated unrealized P/L " + money(profit) + " (" + percent(change / 100) + ").";
+    reviewForm.elements.quantity.value = 1;
+    reviewForm.elements.price.value = position.price ?? event.observed_price;
+    byId("position-review").hidden = false;
+    renderPositionReview();
+    byId("position-review-title").focus();
+  });
+  return button;
+}
+
+reviewForm.addEventListener("submit", event => {
+  event.preventDefault();
+  renderPositionReview();
+});
+byId("close-position-review").addEventListener("click", () => {
+  byId("position-review").hidden = true;
+  reviewing = null;
+  byId("position-alert-rows").querySelector("button")?.focus();
+});
 let positionAlertSignature;
 let checkingPositionAlerts = false;
 
@@ -735,9 +786,11 @@ async function refreshPositionAlerts(showSettings = false) {
   try {
     const data = await api("/position-alerts");
     if (showSettings) {
-      for (const source of ["paper", "kite"]) positionSettings.elements[source].value = data.settings[source] ?? "";
+      for (const source of positionAlertFields) positionSettings.elements[source].value = data.settings[source] ?? "";
       byId("kite-auto-setting").hidden = !data.kite_available;
       positionSettings.elements.kite.disabled = !data.kite_available;
+      byId("kite-gain-setting").hidden = !data.kite_available;
+      positionSettings.elements.kite_gain.disabled = !data.kite_available;
     }
     const health = new Map(data.health.map(row => [row.source, row]));
     const stamps = [];
@@ -746,7 +799,7 @@ async function refreshPositionAlerts(showSettings = false) {
         if (!document.querySelector(".demo-notice") && member === "0") stamps.push("Kite connection unavailable.");
         continue;
       }
-      if (data.settings[source.toLowerCase()] == null) {
+      if (data.settings[source.toLowerCase()] == null && data.settings[source.toLowerCase() + "_gain"] == null) {
         stamps.push(source + " monitoring is off.");
         continue;
       }
@@ -763,15 +816,15 @@ async function refreshPositionAlerts(showSettings = false) {
       stamps.push(source + " " + status + checked + interruption + ".");
     }
     byId("position-alert-health").textContent = stamps.join(" ");
-    const signature = JSON.stringify([data.monitors, data.events]);
+    const signature = JSON.stringify([data.monitors, data.events, data.review]);
     if (signature === positionAlertSignature) return;
     positionAlertSignature = signature;
     byId("position-alert-rows").replaceChildren(
       table(["Stock", "Source", "Threshold", "Status"],
         data.monitors.map(row => [row.symbol, row.source, money(row.threshold), row.triggered ? "Triggered" : "Monitoring"]),
         "No open positions are being monitored."),
-      table(["Stock", "Source", "Alert price", "Recorded at"],
-        data.events.map(row => [row.symbol, row.source, money(row.observed_price), new Date(row.triggered_at).toLocaleString()]),
+      table(["Stock", "Source", "Alert price", "Recorded at", "Review"],
+        data.events.map(row => [row.symbol, row.source, money(row.observed_price), new Date(row.triggered_at).toLocaleString(), reviewButton(row, data.review)]),
         "No automatic alert events."),
     );
   } catch (error) {
@@ -790,7 +843,7 @@ positionSettings.addEventListener("submit", async (event) => {
   const button = positionSettings.querySelector("button");
   button.disabled = true;
   try {
-    await api("/position-alerts", "POST", Object.fromEntries(["paper", "kite"].map(source => {
+    await api("/position-alerts", "POST", Object.fromEntries(positionAlertFields.map(source => {
       const field = positionSettings.elements[source];
       return [source, field.disabled || !field.value ? null : field.valueAsNumber];
     })));
