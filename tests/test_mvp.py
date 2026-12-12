@@ -304,3 +304,31 @@ def test_alert_health_preserves_success_and_records_interruption(tmp_path, monke
     assert record["last_check"] == record["last_interruption"] == 145
     assert record["status"] == "check_failed" and record["interruptions"] == 1
     engine.dispose()
+
+
+def test_gain_alert_and_review_are_read_only(tmp_path):
+    from uuid import uuid4
+    from backend.position_alerts import evaluate_paper
+
+    engine = make_engine(tmp_path / "gain-review.sqlite3")
+    with authenticated_client(engine) as client:
+        path = "/api/position-alerts"
+        assert client.post(path, json={"paper": None, "kite": None, "paper_gain": 5}).status_code == 200
+        body = {"symbol": "TCS", "side": "buy", "quantity": 3, "request_id": str(uuid4())}
+        buy = client.post("/api/portfolio/trades", json=body).json()
+        threshold = buy["price"] * 1.05
+        evaluate_paper(engine, lambda _: threshold * .999)
+        assert not client.get(path).json()["events"]
+        evaluate_paper(engine, lambda _: threshold * 1.001)
+        evaluate_paper(engine, lambda _: threshold * 1.002)
+        data = client.get(path).json()
+        assert len(data["events"]) == 1
+        assert data["events"][0]["source"] == "Paper (gain)"
+        assert data["review"][0]["quantity"] == 3 and data["review"][0]["cost"] == buy["price"]
+        assert len(client.get("/api/portfolio/trades").json()) == 1
+        assert client.post(path, json={"paper": 10, "kite": None}).json()["paper_gain"] == 5
+        assert client.post("/api/portfolio/trades", json={
+            **body, "side": "sell", "request_id": str(uuid4()),
+        }).status_code == 201
+        assert client.get(path).json()["review"] == []
+    engine.dispose()

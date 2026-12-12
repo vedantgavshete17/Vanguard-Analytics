@@ -1,4 +1,4 @@
-"""Read-only price-drop monitoring for open paper and Kite holdings."""
+"""Read-only price monitoring for open paper and Kite holdings."""
 
 import asyncio
 import logging
@@ -20,6 +20,13 @@ POLL_SECONDS = 10
 
 settings = Table("position_alert_settings", metadata,
     Column("id", Integer, primary_key=True), Column("paper", Float), Column("kite", Float))
+gain_settings = Table("position_gain_settings", metadata,
+    Column("id", Integer, primary_key=True), Column("paper", Float), Column("kite", Float))
+review_positions = Table("position_alert_review", metadata,
+    Column("source", String, primary_key=True), Column("symbol", String, primary_key=True),
+    Column("quantity", Float, nullable=False), Column("cost", Float, nullable=False),
+    Column("price", Float),
+)
 monitors = Table("position_alert_monitor", metadata,
     Column("source", String, primary_key=True), Column("symbol", String, primary_key=True),
     Column("cost", Float, nullable=False), Column("threshold", Float, nullable=False),
@@ -58,17 +65,23 @@ class PositionAlertSettings(BaseModel):
     model_config = ConfigDict(extra="forbid")
     paper: Annotated[float, Field(gt=0, lt=100, allow_inf_nan=False)] | None
     kite: Annotated[float, Field(gt=0, lt=100, allow_inf_nan=False)] | None
+    paper_gain: Annotated[float, Field(gt=0, le=1000, allow_inf_nan=False)] | None = None
+    kite_gain: Annotated[float, Field(gt=0, le=1000, allow_inf_nan=False)] | None = None
 
 
 def preferences(connection):
-    row = connection.execute(select(settings.c.paper, settings.c.kite)).mappings().first()
-    return dict(row) if row else {"paper": None, "kite": None}
+    def fields(table):
+        row = connection.execute(select(table.c.paper, table.c.kite)).mappings().first()
+        return dict(row) if row else {"paper": None, "kite": None}
+    return {**fields(settings), **{f"{key}_gain": value for key, value in fields(gain_settings).items()}}
 
 
 def paper_positions(connection):
     quantity = func.sum(positions.c.quantity)
     cost = func.sum(positions.c.quantity * positions.c.average_cost) / quantity
-    return dict(connection.execute(select(positions.c.symbol, cost).group_by(positions.c.symbol)).all())
+    return {symbol: (qty, avg) for symbol, qty, avg in connection.execute(
+        select(positions.c.symbol, quantity, cost).group_by(positions.c.symbol),
+    )}
 
 
 def price_or_none(quote, symbol):
@@ -80,37 +93,53 @@ def price_or_none(quote, symbol):
         return None
 
 
-def sync(connection, source, holdings, drop, quotes):
+def sync(connection, source, holdings, percentage, quotes, *, gain=False):
+    key = f"{source} (gain)" if gain else source
+    holdings = holdings if percentage is not None else {}
     existing = {row["symbol"]: row for row in connection.execute(
-        select(monitors).where(monitors.c.source == source),
+        select(monitors).where(monitors.c.source == key),
     ).mappings()}
     for symbol in existing.keys() - holdings.keys():
-        connection.execute(delete(monitors).where(monitors.c.source == source, monitors.c.symbol == symbol))
-    for symbol, cost in holdings.items():
-        threshold = Decimal(str(cost)) * (1 - Decimal(str(drop)) / 100)
+        connection.execute(delete(monitors).where(monitors.c.source == key, monitors.c.symbol == symbol))
+    for symbol, (_, cost) in holdings.items():
+        factor = Decimal(str(percentage)) / 100
+        threshold = Decimal(str(cost)) * (1 + factor if gain else 1 - factor)
         previous = existing.get(symbol)
         changed = not previous or previous["cost"] != cost or previous["threshold"] != float(threshold)
         triggered = bool(previous and previous["triggered"] and not changed)
         price = quotes.get(symbol)
-        if not triggered and price is not None and price <= threshold:
+        if not triggered and price is not None and (price >= threshold if gain else price <= threshold):
             connection.execute(insert(events).values(
-                source=source, symbol=symbol, threshold=float(threshold), observed_price=float(price),
+                source=key, symbol=symbol, threshold=float(threshold), observed_price=float(price),
                 triggered_at=datetime.now(timezone.utc).isoformat(),
             ))
             triggered = True
         values = {"cost": cost, "threshold": float(threshold), "triggered": triggered}
         if changed or previous["triggered"] != triggered:
-            connection.execute(sqlite_insert(monitors).values(source=source, symbol=symbol, **values)
+            connection.execute(sqlite_insert(monitors).values(source=key, symbol=symbol, **values)
                 .on_conflict_do_update(index_elements=[monitors.c.source, monitors.c.symbol], set_=values))
 
 
+def sync_positions(connection, source, holdings, drop, gain, quotes):
+    for percentage, is_gain in ((drop, False), (gain, True)):
+        sync(connection, source, holdings, percentage, quotes, gain=is_gain)
+    existing = set(connection.scalars(select(review_positions.c.symbol).where(review_positions.c.source == source)))
+    for symbol in existing - holdings.keys():
+        connection.execute(delete(review_positions).where(review_positions.c.source == source, review_positions.c.symbol == symbol))
+    for symbol, (quantity, cost) in holdings.items():
+        price = quotes.get(symbol)
+        record = {"quantity": quantity, "cost": cost, "price": float(price) if price is not None else None}
+        connection.execute(sqlite_insert(review_positions).values(source=source, symbol=symbol, **record)
+            .on_conflict_do_update(index_elements=[review_positions.c.source, review_positions.c.symbol], set_=record))
+
+
 def reconcile_paper(connection, quote):
-    drop = preferences(connection)["paper"]
-    if drop is None:
+    values = preferences(connection)
+    if values["paper"] is None and values["paper_gain"] is None:
         return
     holdings = paper_positions(connection)
     quotes = {symbol: price_or_none(quote, symbol) for symbol in holdings}
-    sync(connection, "Paper", holdings, drop, quotes)
+    sync_positions(connection, "Paper", holdings, values["paper"], values["paper_gain"], quotes)
     return "quotes_unavailable" if any(price is None for price in quotes.values()) else "ok"
 
 
@@ -128,21 +157,22 @@ def kite_positions(kite):
         symbol = row["tradingsymbol"]
         if symbol in STOCKS and row["exchange"] == "NSE" and not row["discrepancy"]:
             if row["quantity"] + row["t1_quantity"] > row["used_quantity"] and row["average_price"] > 0:
-                delivery[symbol] = float(row["average_price"])
+                delivery[symbol] = (row["quantity"] + row["t1_quantity"] - row["used_quantity"], float(row["average_price"]))
     for row in kite.request("/portfolio/positions")["net"]:
         symbol = row["tradingsymbol"]
         if symbol not in STOCKS or row["exchange"] != "NSE" or row["quantity"] <= 0 or row["average_price"] <= 0:
             continue
         if row["product"] == "MIS":
-            intraday[symbol] = float(row["average_price"])
+            intraday[symbol] = (row["quantity"], float(row["average_price"]))
         elif row["product"] == "CNC":
-            delivery.setdefault(symbol, float(row["average_price"]))
+            delivery.setdefault(symbol, (row["quantity"], float(row["average_price"])))
     return {"Kite delivery": delivery, "Kite intraday": intraday}
 
 
 def evaluate_kite(engine, kite):
     with engine.connect() as connection:
-        if preferences(connection)["kite"] is None:
+        values = preferences(connection)
+        if values["kite"] is None and values["kite_gain"] is None:
             return
     snapshots = kite_positions(kite)
     quotes = {}
@@ -153,10 +183,10 @@ def evaluate_kite(engine, kite):
             logger.warning("Kite price unavailable for %s", symbol)
     with engine.begin() as connection:
         connection.exec_driver_sql("BEGIN IMMEDIATE")
-        drop = preferences(connection)["kite"]
-        if drop is not None:
+        values = preferences(connection)
+        if values["kite"] is not None or values["kite_gain"] is not None:
             for source, holdings in snapshots.items():
-                sync(connection, source, holdings, drop, quotes)
+                sync_positions(connection, source, holdings, values["kite"], values["kite_gain"], quotes)
             return "quotes_unavailable" if any(price is None for price in quotes.values()) else "ok"
 
 
@@ -199,24 +229,32 @@ def position_alert_router(workspace_for, kite_available, quote):
                 "poll_seconds": POLL_SECONDS,
                 "health": [dict(row) for row in connection.execute(select(health)).mappings()],
                 "monitors": [dict(row) for row in connection.execute(select(monitors)).mappings()],
+                "review": [dict(row) for row in connection.execute(select(review_positions)).mappings()],
                 "events": [dict(row) for row in connection.execute(select(events).order_by(events.c.id.desc()).limit(100)).mappings()],
             }
 
     @router.post("")
     def save(body: PositionAlertSettings, request: Request):
-        if body.kite is not None and (not kite_available or request.state.member_id):
+        if (body.kite is not None or body.kite_gain is not None) and (not kite_available or request.state.member_id):
             raise HTTPException(403, "Kite monitoring requires the connected owner account")
         database = workspace_for(request)
-        values = body.model_dump()
+        values = body.model_dump(exclude_unset=True)
         with database.begin() as connection:
             connection.exec_driver_sql("BEGIN IMMEDIATE")
-            connection.execute(sqlite_insert(settings).values(id=1, **values)
-                .on_conflict_do_update(index_elements=[settings.c.id], set_=values))
-            if body.paper is None:
-                connection.execute(delete(monitors).where(monitors.c.source == "Paper"))
-            if body.kite is None:
-                connection.execute(delete(monitors).where(monitors.c.source != "Paper"))
+            enabled = {**preferences(connection), **values}
+            for table, suffix in ((settings, ""), (gain_settings, "_gain")):
+                params = {source: enabled[source + suffix] for source in ("paper", "kite")}
+                connection.execute(sqlite_insert(table).values(id=1, **params)
+                    .on_conflict_do_update(index_elements=[table.c.id], set_=params))
+                for source, names in (("paper", ("Paper",)), ("kite", ("Kite delivery", "Kite intraday"))):
+                    if params[source] is None:
+                        keys = [f"{name} (gain)" if suffix else name for name in names]
+                        connection.execute(delete(monitors).where(monitors.c.source.in_(keys)))
+            if enabled["paper"] is None and enabled["paper_gain"] is None:
+                connection.execute(delete(review_positions).where(review_positions.c.source == "Paper"))
+            if enabled["kite"] is None and enabled["kite_gain"] is None:
+                connection.execute(delete(review_positions).where(review_positions.c.source != "Paper"))
         evaluate_paper(database, quote)
-        return values
+        return enabled
 
     return router
