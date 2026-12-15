@@ -196,3 +196,27 @@ body[data-table-density="compact"] th { font-size: .8rem; }
 @media (max-width: 740px) { .settings-panel { grid-template-columns: minmax(0, 1fr); } }
 
 .model-outlook { font-weight: 700; color: var(--navy); }
+
+.market-overview { display: grid; grid-template-columns: minmax(0, 1fr) auto minmax(16rem, 22rem); }
+.market-overview .market-stats { grid-column: 1 / 3; }
+.gainers-card {
+  grid-column: 3; grid-row: 1 / 3; margin: 0; align-self: stretch;
+  padding: .85rem 1rem; border: 1px solid var(--line); border-radius: .7rem; background: var(--surface);
+}
+.gainers-card figcaption { font-weight: 750; }
+.gainers-card p { font-size: .8rem; margin: .25rem 0 .65rem; }
+.gainers-body { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem .8rem; }
+#gainers-pie { flex: 0 0 5.5rem; aspect-ratio: 1; border-radius: 50%; }
+#gainers-legend { flex: 1 1 8rem; padding: 0; margin: 0; list-style: none; }
+#gainers-legend li { display: grid; grid-template-columns: .65rem minmax(0, 1fr) auto; align-items: center; gap: .35rem; font-size: .82rem; }
+.gainers-swatch { width: .65rem; height: .65rem; border-radius: .18rem; }
+.gainers-stock { background: transparent; color: var(--navy); border: 0; min-height: 1.65rem; padding: .1rem; text-align: left; overflow-wrap: anywhere; }
+.gainers-stock:hover { text-decoration: underline; }
+@media (max-width: 800px) {
+  .market-overview { grid-template-columns: minmax(0, 1fr) auto; }
+  .gainers-card { grid-column: 1 / -1; grid-row: auto; }
+}
+@media (max-width: 430px) {
+  .market-overview { grid-template-columns: minmax(0, 1fr); }
+  .market-overview .market-stats { grid-column: 1; }
+}

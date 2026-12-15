@@ -422,6 +422,43 @@ function bindForm(id, path, reload) {
   });
 }
 
+function renderTopGainers(quotes, session, source) {
+  const colors = ["#3575ba", "#267d6f", "#8355af", "#ae5085", "#aa641f"];
+  const gainers = quotes.filter(quote => Number.isFinite(quote.change_pct) && quote.change_pct > 0)
+    .sort((a, b) => b.change_pct - a.change_pct || a.symbol.localeCompare(b.symbol)).slice(0, colors.length);
+  const pie = byId("gainers-pie");
+  const legend = byId("gainers-legend");
+  const caption = byId("gainers-caption");
+  pie.hidden = !gainers.length;
+  if (!gainers.length) {
+    caption.textContent = session ? "No positive price changes in the latest session (" + session + ")." : "Price changes are unavailable.";
+    legend.replaceChildren();
+    pie.style.removeProperty("background");
+    return;
+  }
+  caption.textContent = source + " ? " + session + " ? Slices are proportional to percentage gains.";
+  const total = gainers.reduce((sum, row) => sum + row.change_pct, 0);
+  let start = 0;
+  const slices = [];
+  legend.replaceChildren(...gainers.map((row, index) => {
+    const end = index === gainers.length - 1 ? 100 : start + 100 * row.change_pct / total;
+    const color = colors[index];
+    slices.push(color + " " + start + "% " + end + "%");
+    start = end;
+
+    const item = element("li");
+    const swatch = element("span", null, "gainers-swatch");
+    swatch.style.backgroundColor = color;
+    swatch.setAttribute("aria-hidden", "true");
+    const name = element("button", row.symbol, "gainers-stock");
+    name.type = "button";
+    name.addEventListener("click", () => openStock(row.symbol));
+    item.append(swatch, name, element("span", "+" + row.change_pct.toFixed(2) + "%"));
+    return item;
+  }));
+  pie.style.background = "conic-gradient(" + slices.join(", ") + ")";
+}
+
 async function loadDashboard() {
   await Promise.all([
     render("quotes", async () => {
@@ -437,6 +474,7 @@ async function loadDashboard() {
       const quotes = await api("/stocks");
       const latest = quotes.reduce((date, quote) => quote.as_of > date ? quote.as_of : date, "");
       const current = quotes.filter((quote) => quote.as_of === latest && Number.isFinite(quote.change_pct));
+      renderTopGainers(current, latest, "Cached daily closes");
       const advancing = current.filter((quote) => quote.change_pct > 0).length;
       const declining = current.filter((quote) => quote.change_pct < 0).length;
       stats.replaceChildren(...[
