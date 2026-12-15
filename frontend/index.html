@@ -5,8 +5,8 @@
   <meta name="workspace-member" content="{{workspace_storage_key}}">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
-  <link rel="stylesheet" href="/assets/styles.css?v=top-gainers">
-  <script src="/assets/app.js?v=top-gainers" defer></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=gainers-donut">
+  <script src="/assets/app.js?v=gainers-donut" defer></script>
 </head>
 <body data-member="{{workspace_member}}">
   <header class="workspace-header">
@@ -64,7 +64,9 @@
         <figcaption id="gainers-title">Top price gainers</figcaption>
         <p id="gainers-caption">Loading price changes?</p>
         <div class="gainers-body">
-          <div id="gainers-pie" aria-hidden="true" hidden></div>
+          <div id="gainers-pie" aria-hidden="true" hidden>
+            <div class="gainers-center"><strong id="gainers-leader-value"></strong><span id="gainers-leader"></span></div>
+          </div>
           <ul id="gainers-legend"></ul>
         </div>
       </figure>
