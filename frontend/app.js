@@ -423,7 +423,7 @@ function bindForm(id, path, reload) {
 }
 
 function renderTopGainers(quotes, session, source) {
-  const colors = ["#3575ba", "#267d6f", "#8355af", "#ae5085", "#aa641f"];
+  const colors = ["#769bbd", "#7fae9e", "#a699c3", "#c5a0b5", "#c7ac83"];
   const gainers = quotes.filter(quote => Number.isFinite(quote.change_pct) && quote.change_pct > 0)
     .sort((a, b) => b.change_pct - a.change_pct || a.symbol.localeCompare(b.symbol)).slice(0, colors.length);
   const pie = byId("gainers-pie");
@@ -437,6 +437,8 @@ function renderTopGainers(quotes, session, source) {
     return;
   }
   caption.textContent = source + " ? " + session + " ? Slices are proportional to percentage gains.";
+  byId("gainers-leader").textContent = gainers[0].symbol;
+  byId("gainers-leader-value").textContent = "+" + gainers[0].change_pct.toFixed(2) + "%";
   const total = gainers.reduce((sum, row) => sum + row.change_pct, 0);
   let start = 0;
   const slices = [];
@@ -453,7 +455,7 @@ function renderTopGainers(quotes, session, source) {
     const name = element("button", row.symbol, "gainers-stock");
     name.type = "button";
     name.addEventListener("click", () => openStock(row.symbol));
-    item.append(swatch, name, element("span", "+" + row.change_pct.toFixed(2) + "%"));
+    item.append(swatch, name, element("span", "+" + row.change_pct.toFixed(2) + "%", "gainers-change"));
     return item;
   }));
   pie.style.background = "conic-gradient(" + slices.join(", ") + ")";
