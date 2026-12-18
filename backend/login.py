@@ -15,6 +15,7 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from backend.database import ROOT
+from backend.sessions import SessionStore
 from backend.owner_credentials import (
     consume_code, credentials, hash_password, member, new_totp_key, normalize_email, owner,
     password_matches, register_member, save_owner, totp_step, update_credentials,
@@ -24,6 +25,7 @@ COOKIE = "vanguard_session"
 MFA_COOKIE = "vanguard_mfa"
 GOOGLE_COOKIE = "vanguard_google"
 SESSION_SECONDS = 8 * 60 * 60
+REMEMBER_SECONDS = 30 * 24 * 60 * 60
 PUBLIC = {"/signup", "/login", "/login/mfa", "/login/google", "/login/google/callback", "/assets/styles.css",
           "/assets/vanguard.svg", "/assets/favicon.svg"}
 MESSAGES = {
@@ -81,7 +83,8 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
     google_email = normalize_email(os.getenv("VANGUARD_GOOGLE_EMAIL", ""))
     google_redirect = os.getenv("VANGUARD_GOOGLE_REDIRECT_URI", "")
     google_configured = all((google_id, google_secret, google_email, google_redirect))
-    sessions, mfa_pending, google_pending, enrollments = {}, {}, {}, {}
+    sessions = SessionStore(engine, cookie)
+    mfa_pending, google_pending, enrollments = {}, {}, {}
     attempts = deque(maxlen=8)
     signups = deque(maxlen=8)
 
@@ -111,8 +114,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
         return payload
 
     def current_session(request):
-        token = request.cookies.get(cookie, "")
-        return token if lookup(sessions, token) is not None else None
+        return request.state.session
 
     async def check_password(value, record):
         if not value or len(value) > 512:
@@ -121,19 +123,19 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
             return await run_in_threadpool(password_matches, value, record["password_hash"])
         return bool(initial_password) and secrets.compare_digest(value.encode(), initial_password.encode())
 
-    def finish_sign_in(request, member_id=0):
+    def finish_sign_in(request, member_id=0, remember=False):
         attempts.clear()
-        sessions.pop(request.cookies.get(cookie, ""), None)
-        token = pending(sessions, {"member_id": member_id, "briefing": True}, SESSION_SECONDS)
+        duration = REMEMBER_SECONDS if remember else SESSION_SECONDS
+        token = sessions.issue(member_id, duration, request.cookies.get(cookie))
         response = RedirectResponse("/", status_code=303)
-        set_cookie(response, request, cookie, token, SESSION_SECONDS)
+        set_cookie(response, request, cookie, token, duration)
         response.delete_cookie(mfa_cookie)
         return response
 
-    def after_primary(request, record, member_id=0):
+    def after_primary(request, record, member_id=0, remember=False):
         if not record["totp_key"]:
-            return finish_sign_in(request, member_id)
-        token = pending(mfa_pending, member_id, 300)
+            return finish_sign_in(request, member_id, remember)
+        token = pending(mfa_pending, (member_id, remember), 300)
         response = RedirectResponse("/login/mfa", status_code=303)
         set_cookie(response, request, mfa_cookie, token, 300, "lax")
         return response
@@ -145,16 +147,17 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
             origin = request.headers.get("origin")
             if origin is not None and origin != f"{request.url.scheme}://{request.url.netloc}":
                 return JSONResponse({"detail": "Same-origin request required"}, status_code=403)
-        if path not in PUBLIC and not current_session(request):
+        token = request.cookies.get(cookie)
+        dashboard = path == "/" and request.method == "GET"
+        identity = None
+        if token and not (path in PUBLIC and path.startswith("/assets/")):
+            identity = await run_in_threadpool(sessions.resolve, token, dashboard)
+        request.state.session = token if identity else None
+        request.state.member_id, request.state.sign_in_briefing = identity or (None, False)
+        if path not in PUBLIC and not identity:
             if path.startswith("/api/"):
                 return JSONResponse({"detail": "Sign in to continue"}, status_code=401)
             return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
-        session = current_session(request)
-        identity = lookup(sessions, session) if session else None
-        request.state.member_id = identity["member_id"] if identity else None
-        # Only a dashboard GET can consume the greeting, after all login steps.
-        if identity and path == "/" and request.method == "GET":
-            request.state.sign_in_briefing = identity.pop("briefing", False)
         if path.startswith("/assets/") and path.lower().endswith(".html"):
             return JSONResponse({"detail": "Not found"}, status_code=404)
         response = await call_next(request)
@@ -189,7 +192,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
         if (not record or not await check_password(fields.get("password", ""), record)
                 or credentials(engine, member_id) != record):
             return RedirectResponse("/login?status=invalid", status_code=303)
-        return after_primary(request, record, member_id)
+        return after_primary(request, record, member_id, fields.get("remember") == "yes")
 
     @app.get("/signup", include_in_schema=False)
     async def signup_page(request: Request):
@@ -212,7 +215,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
         member_id = register_member(engine, email, digest, {username.casefold(), google_email})
         if member_id is None:
             return page("signup.html", message="That email is already in use. Sign in or use a different email.")
-        return finish_sign_in(request, member_id)
+        return finish_sign_in(request, member_id, fields.get("remember") == "yes")
 
     @app.get("/login/mfa", include_in_schema=False)
     async def mfa_page(request: Request, status: str = ""):
@@ -224,16 +227,17 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
     async def verify_mfa(request: Request):
         fields = await form(request)
         token = request.cookies.get(mfa_cookie, "")
-        member_id = lookup(mfa_pending, token)
-        if member_id is None:
+        attempt = lookup(mfa_pending, token)
+        if attempt is None:
             return RedirectResponse("/login?status=expired", status_code=303)
         if not allow_attempt():
             return RedirectResponse("/login/mfa?status=limited", status_code=303)
+        member_id, remember = attempt
         key = credentials(engine, member_id)["totp_key"]
         if not key or not consume_code(engine, key, fields.get("code", ""), member_id):
             return RedirectResponse("/login/mfa?status=code", status_code=303)
         mfa_pending.pop(token, None)
-        return finish_sign_in(request, member_id)
+        return finish_sign_in(request, member_id, remember)
 
     @app.get("/login/google", include_in_schema=False)
     async def google_start(request: Request):
@@ -335,7 +339,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
         session = current_session(request)
         record = credentials(engine, member_id)
         if (not await check_password(fields.get("current_password", ""), record)
-                or not current_session(request) or credentials(engine, member_id) != record):
+                or sessions.resolve(session) is None or credentials(engine, member_id) != record):
             return redirect("password")
         action, code = fields.get("action"), fields.get("code", "")
         if action == "save":
@@ -344,10 +348,10 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
             if not email or not 12 <= len(new_password) <= 512 or new_password != fields.get("confirm"):
                 return redirect("validation")
             digest = await run_in_threadpool(hash_password, new_password)
-            if not current_session(request) or credentials(engine, member_id) != record:
+            if sessions.resolve(session) is None or credentials(engine, member_id) != record:
                 return redirect("password")
             if (member_id and email in {google_email, username.casefold()}) or not update_credentials(
-                engine, member_id, email=email, password_hash=digest,
+                engine, member_id, keep_session=session, email=email, password_hash=digest,
             ):
                 return redirect("email-in-use")
             status = "saved"
@@ -362,30 +366,26 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
             step = totp_step(key, code) if key else None
             if step is None:
                 return redirect("code")
-            update_credentials(engine, member_id, totp_key=key, last_step=step)
+            update_credentials(engine, member_id, keep_session=session, totp_key=key, last_step=step)
             status = "enabled"
         elif action == "disable" and record["totp_key"]:
             if not consume_code(engine, record["totp_key"], code, member_id):
                 return redirect("code")
-            update_credentials(engine, member_id, totp_key="", last_step=-1)
+            update_credentials(engine, member_id, keep_session=session, totp_key="", last_step=-1)
             status = "disabled"
         else:
             return redirect("validation")
         attempts.clear()
         for token, (_, identity) in list(mfa_pending.items()):
-            if identity == member_id:
+            if identity[0] == member_id:
                 del mfa_pending[token]
-        for token, (_, identity) in list(sessions.items()):
-            if identity["member_id"] == member_id and token != session:
-                del sessions[token]
-                enrollments.pop(token, None)
         enrollments.pop(session, None)
         return redirect(status)
 
     @app.post("/logout", include_in_schema=False)
     async def sign_out(request: Request):
         token = request.cookies.get(cookie, "")
-        sessions.pop(token, None)
+        sessions.logout(token)
         enrollments.pop(token, None)
         response = RedirectResponse("/login", status_code=303)
         response.delete_cookie(cookie)

@@ -6,7 +6,7 @@ from decimal import Decimal
 from fastapi import APIRouter, HTTPException, Request
 from sqlalchemy import delete, insert, select, update
 
-from backend.database import paper_trades, positions
+from backend.database import lock_workspace, paper_trades, positions
 from backend.position_alerts import reconcile_paper
 from backend.schemas import PaperTradeInput
 from market_data import get_stock_quote
@@ -50,7 +50,7 @@ def trade_router(engine, workspace_for=None, alert_quote=get_stock_quote):
         order = body.model_dump(mode="json")
         database = workspace_for(request) if workspace_for else engine
         with database.begin() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            lock_workspace(connection)
             existing = connection.execute(select(paper_trades).where(
                 paper_trades.c.request_id == order["request_id"],
             )).mappings().first()

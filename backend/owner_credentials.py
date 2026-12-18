@@ -8,10 +8,10 @@ import secrets
 import time
 from uuid import uuid4
 
-from sqlalchemy import Column, Integer, String, Table, select, update
-from sqlalchemy.dialects.sqlite import insert
+from sqlalchemy import Column, Integer, String, Table, delete, select, update
 
-from backend.database import metadata
+from backend.database import lock_workspace, upsert, metadata
+from backend.sessions import digest, sessions
 
 owner_credentials = Table(
     "owner_credentials", metadata,
@@ -49,7 +49,7 @@ def owner(engine):
 
 def save_owner(engine, **changes):
     with engine.begin() as connection:
-        connection.execute(insert(owner_credentials).values(id=1, **changes).on_conflict_do_update(
+        connection.execute(upsert(connection, owner_credentials).values(id=1, **changes).on_conflict_do_update(
             index_elements=[owner_credentials.c.id], set_=changes,
         ))
 
@@ -67,19 +67,19 @@ def credentials(engine, member_id):
 
 def register_member(engine, email, digest, reserved_emails):
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         owner_email = connection.scalar(select(owner_credentials.c.email).where(owner_credentials.c.id == 1))
         if email in reserved_emails or email == owner_email:
             return None
-        result = connection.execute(insert(member_credentials).values(
+        result = connection.execute(upsert(connection, member_credentials).values(
             email=email, password_hash=digest,
         ).on_conflict_do_nothing(index_elements=[member_credentials.c.email]))
         return result.inserted_primary_key[0] if result.rowcount else None
 
 
-def update_credentials(engine, member_id, **changes):
+def update_credentials(engine, member_id, *, keep_session=None, **changes):
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         if "email" in changes:
             email = changes["email"]
             if member_id:
@@ -91,12 +91,16 @@ def update_credentials(engine, member_id, **changes):
                 )) is not None
             if conflict:
                 return False
+        revoke = delete(sessions).where(sessions.c.member_id == member_id)
+        if keep_session:
+            revoke = revoke.where(sessions.c.digest != digest(keep_session))
+        connection.execute(revoke)
         if member_id:
             result = connection.execute(update(member_credentials).where(
                 member_credentials.c.id == member_id,
             ).values(**changes))
             return result.rowcount == 1
-        connection.execute(insert(owner_credentials).values(id=1, **changes).on_conflict_do_update(
+        connection.execute(upsert(connection, owner_credentials).values(id=1, **changes).on_conflict_do_update(
             index_elements=[owner_credentials.c.id], set_=changes,
         ))
         return True

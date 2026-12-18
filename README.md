@@ -4,7 +4,7 @@ Vanguard Analytics is a local workspace for 20 NSE equities. It uses INR, cached
 
 ## Run on Windows
 
-Set VANGUARD_LOGIN_USERNAME and VANGUARD_LOGIN_PASSWORD in the local .env file before starting the server. Open the app from the same origin as the API and sign in. A session lasts up to eight hours, and a server restart ends active sessions. Use one Uvicorn worker for this local workspace.
+Set VANGUARD_LOGIN_USERNAME and VANGUARD_LOGIN_PASSWORD in the local .env file before starting the server. Open the app from the same origin as the API and sign in. Sign-ins persist across restarts of the same database for eight hours, or 30 days when requested on a private device. Sign out to revoke a session. Use one Uvicorn worker for this local workspace.
 
 Use Python 3.15 from the project directory.
 
@@ -74,3 +74,9 @@ For an independently supervised **read-only price-alert process**, set VANGUARD_
     python -m backend.position_alert_worker
 
 Both processes must use the same persistent workspace database and workspace directory. Run one alert worker. The command does not submit orders. The owner?s separate Kite stop-loss order workflow still runs in the web process.
+
+## Optional PostgreSQL storage
+
+Set DATABASE_URL in the server environment to use a dedicated PostgreSQL database instead of local SQLite. Use a direct connection URL with schema creation privileges and a trusted server certificate. External connections enforce full TLS verification. Keep the URL out of version control. The server creates a vanguard schema for authentication and one schema per registered workspace. Switching databases does not import existing SQLite data.
+
+Run the tests with VANGUARD_TEST_POSTGRES set to a disposable PostgreSQL database to exercise server restart and member isolation. The tests create isolated schemas there.

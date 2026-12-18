@@ -1,11 +1,11 @@
-﻿"""Run read-only position alerts independently of the Vanguard web process."""
+"""Run read-only position alerts independently of the Vanguard web process."""
 
 import asyncio
 import logging
 import os
 import signal
 
-from backend.database import default_engine, metadata
+from backend.database import default_engine, initialize
 from backend.kite_stop_loss import kite_settings
 from backend.position_alerts import run_position_alerts
 from backend.workspaces import Workspaces
@@ -17,7 +17,7 @@ async def main():
         raise RuntimeError("Set VANGUARD_POSITION_ALERT_WORKER=external for the web app and the alert process")
     logging.basicConfig(level=logging.INFO)
     engine = default_engine()
-    metadata.create_all(engine)
+    initialize(engine)
     workspaces = Workspaces(engine)
     kite, _, _ = kite_settings()
     stop = asyncio.Event()
