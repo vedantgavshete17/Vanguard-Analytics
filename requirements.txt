@@ -11,3 +11,4 @@ httpx==0.29.0
 pytest==9.2.0
 matplotlib==3.11.2
 psycopg[binary]==3.3.10
+certifi==2026.11.20
