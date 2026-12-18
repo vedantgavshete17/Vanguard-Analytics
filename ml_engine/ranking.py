@@ -20,19 +20,15 @@ def analyze_stock(symbol):
 
     symbol = symbol.upper().strip()
 
-    # Step 1: Load historical data
     df = load_stock_data(symbol)
 
-    # Step 2: Calculate indicators
     df = add_indicators(df)
 
-    # Step 3: Calculate technical score
     result = calculate_score(df)
 
-    # Step 4: Get latest trading session
     latest = df.iloc[-1]
 
-    # Step 5: Return standardized result
+
     return {
         "symbol": symbol,
 
@@ -100,10 +96,7 @@ def analyze_stock(symbol):
 
 
 def rank_stocks(symbols=None):
-    """
-    Analyze multiple stocks and rank them
-    from highest to lowest Vanguard Score.
-    """
+
 
     if symbols is None:
         symbols = STOCKS

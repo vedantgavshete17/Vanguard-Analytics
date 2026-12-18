@@ -3,10 +3,6 @@ import numpy as np
 
 
 def calculate_rsi(df, period=14):
-    """
-    Calculate Relative Strength Index.
-    Uses Wilder-style exponential smoothing.
-    """
 
     delta = df["close"].diff()
 
@@ -49,16 +45,10 @@ def calculate_rsi(df, period=14):
 
 
 def calculate_sma(df, period):
-    """
-    Calculate Simple Moving Average.
-    """
     return df["close"].rolling(period).mean()
 
 
 def calculate_ema(df, period):
-    """
-    Calculate Exponential Moving Average.
-    """
     return df["close"].ewm(
         span=period,
         adjust=False,
@@ -67,9 +57,6 @@ def calculate_ema(df, period):
 
 
 def calculate_macd(df):
-    """
-    Calculate MACD, signal line and histogram.
-    """
 
     ema_12 = calculate_ema(df, 12)
     ema_26 = calculate_ema(df, 26)
@@ -88,10 +75,6 @@ def calculate_macd(df):
 
 
 def calculate_volume_ratio(df, period=20):
-    """
-    Compare current volume with the previous
-    20 trading sessions' average volume.
-    """
 
     average_volume = (
         df["volume"]
@@ -108,9 +91,6 @@ def calculate_volume_ratio(df, period=20):
 
 
 def calculate_volatility(df, period=20):
-    """
-    Calculate rolling daily return volatility.
-    """
 
     daily_returns = df["close"].pct_change(
         fill_method=None
@@ -120,10 +100,6 @@ def calculate_volatility(df, period=20):
 
 
 def add_indicators(df):
-    """
-    Accept historical OHLCV data and return
-    the dataset with all technical indicators.
-    """
 
     df = df.copy()
 
