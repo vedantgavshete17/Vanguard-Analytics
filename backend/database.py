@@ -3,6 +3,7 @@
 import os
 from pathlib import Path
 
+import certifi
 from dotenv import load_dotenv
 from sqlalchemy import (
     Boolean, CheckConstraint, Column, Float, ForeignKey, Integer, MetaData,
@@ -109,7 +110,7 @@ def postgres_engine(value, namespace="vanguard"):
         raise ValueError("Provide a Postgres connection URL with a hostname")
     url = url.set(drivername="postgresql+psycopg")
     if url.host not in {"localhost", "127.0.0.1", "::1"}:
-        url = url.update_query_dict({"sslmode": "verify-full", "sslrootcert": "system"})
+        url = url.update_query_dict({"sslmode": "verify-full", "sslrootcert": certifi.where()})
     engine = create_engine(
         url, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_timeout=15,
         hide_parameters=True, connect_args={"connect_timeout": 10, "prepare_threshold": None},
