@@ -133,3 +133,20 @@ def test_signup_keeps_member_workspaces_and_owner_broker_separate(tmp_path, monk
         assert restarted.get("/api/watchlist").json() == [{"symbol": "TCS"}]
         assert len(restarted.get("/api/alerts").json()["events"]) == 1
     engine.dispose()
+
+
+def test_briefing_only_on_first_dashboard_after_sign_in(tmp_path, monkeypatch):
+    monkeypatch.setenv("VANGUARD_LOGIN_USERNAME", "asha.patel")
+    monkeypatch.setenv("VANGUARD_LOGIN_PASSWORD", "setup-password")
+    engine = make_engine(tmp_path / "briefing.sqlite3")
+    with TestClient(create_app(engine), follow_redirects=False) as client:
+        for _ in range(2):
+            result = client.post("/login", data={"username": "asha.patel", "password": "setup-password"})
+            assert result.status_code == 303
+            assert client.get("/api/health").status_code == 200
+            first = client.get("/").text
+            assert 'data-briefing="yes"' in first
+            assert 'data-first-name="Asha"' in first
+            assert 'data-briefing="no"' in client.get("/").text
+            client.post("/logout")
+    engine.dispose()

@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+import re
 from contextlib import asynccontextmanager
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -284,9 +285,19 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
     def dashboard(request: Request):
         page = (ROOT / "frontend" / "index.html").read_text(encoding="utf-8-sig")
         member_id = request.state.member_id
-        storage_key = credentials(auth_database, member_id)["storage_key"] if member_id else "0"
+        record = credentials(auth_database, member_id)
+        storage_key = record["storage_key"] if member_id else "0"
+        welcome = getattr(request.state, "sign_in_briefing", False)
+        first_name = ""
+        if welcome:
+            login = record["email"] or os.getenv("VANGUARD_LOGIN_USERNAME", "")
+            part = re.match(r"[^\W\d_]+", login)
+            if part and len(part[0]) <= 40:
+                first_name = part[0].capitalize()
         return HTMLResponse(page.replace("{{workspace_member}}", str(member_id))
-                            .replace("{{workspace_storage_key}}", storage_key))
+                            .replace("{{workspace_storage_key}}", storage_key)
+                            .replace("{{sign_in_briefing}}", "yes" if welcome else "no")
+                            .replace("{{first_name}}", first_name))
 
     app.mount("/assets", StaticFiles(directory=ROOT / "frontend", check_dir=False), name="assets")
     return app

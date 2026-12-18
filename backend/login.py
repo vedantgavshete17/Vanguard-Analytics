@@ -24,7 +24,8 @@ COOKIE = "vanguard_session"
 MFA_COOKIE = "vanguard_mfa"
 GOOGLE_COOKIE = "vanguard_google"
 SESSION_SECONDS = 8 * 60 * 60
-PUBLIC = {"/signup", "/login", "/login/mfa", "/login/google", "/login/google/callback", "/assets/styles.css"}
+PUBLIC = {"/signup", "/login", "/login/mfa", "/login/google", "/login/google/callback", "/assets/styles.css",
+          "/assets/vanguard.svg", "/assets/favicon.svg"}
 MESSAGES = {
     "invalid": "Check your email or username and password.",
     "unconfigured": "Set the initial workspace credentials in the local .env file, then restart the server.",
@@ -123,7 +124,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
     def finish_sign_in(request, member_id=0):
         attempts.clear()
         sessions.pop(request.cookies.get(cookie, ""), None)
-        token = pending(sessions, member_id, SESSION_SECONDS)
+        token = pending(sessions, {"member_id": member_id, "briefing": True}, SESSION_SECONDS)
         response = RedirectResponse("/", status_code=303)
         set_cookie(response, request, cookie, token, SESSION_SECONDS)
         response.delete_cookie(mfa_cookie)
@@ -149,7 +150,11 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
                 return JSONResponse({"detail": "Sign in to continue"}, status_code=401)
             return RedirectResponse("/login", status_code=303, headers={"Cache-Control": "no-store"})
         session = current_session(request)
-        request.state.member_id = lookup(sessions, session) if session else None
+        identity = lookup(sessions, session) if session else None
+        request.state.member_id = identity["member_id"] if identity else None
+        # Only a dashboard GET can consume the greeting, after all login steps.
+        if identity and path == "/" and request.method == "GET":
+            request.state.sign_in_briefing = identity.pop("briefing", False)
         if path.startswith("/assets/") and path.lower().endswith(".html"):
             return JSONResponse({"detail": "Not found"}, status_code=404)
         response = await call_next(request)
@@ -371,7 +376,7 @@ def install_login(app, engine, *, demo=False, linked_owner=False):
             if identity == member_id:
                 del mfa_pending[token]
         for token, (_, identity) in list(sessions.items()):
-            if identity == member_id and token != session:
+            if identity["member_id"] == member_id and token != session:
                 del sessions[token]
                 enrollments.pop(token, None)
         enrollments.pop(session, None)
