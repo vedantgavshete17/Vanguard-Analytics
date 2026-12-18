@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 220 108" role="img" aria-labelledby="name">
+  <title id="name">Vanguard Analytics</title>
+  <path fill="#7085ff" d="M126 0h19l55 108h-34l-14-28h-47l11-18h27l-24-48z"/>
+  <path fill="#4256ca" d="M145 0l-13.5 39L124 24z"/>
+  <path fill="#09edfa" d="M0 23h34l44 85H46z"/>
+  <path fill="#21e3d5" d="M46 108L110 0h35L78 108z"/>
+  <path fill="#0bbfaf" d="M46 108l17.1-28.9L78 108z"/>
+  <path d="M174 35l12-12 9 8 17-17" fill="none" stroke="#51f1be" stroke-width="8" stroke-linejoin="round"/>
+  <path d="M197 3h23v23z" fill="#51f1be"/>
+</svg>
