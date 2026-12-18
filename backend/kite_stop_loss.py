@@ -45,7 +45,7 @@ rules = Table(
     sqlite_autoincrement=True,
 )
 Index("kite_one_active_stop", rules.c.account, rules.c.symbol, rules.c.product, unique=True,
-      sqlite_where=rules.c.state.in_(PENDING))
+      sqlite_where=rules.c.state.in_(PENDING), postgresql_where=rules.c.state.in_(PENDING))
 
 
 class StopRule(SymbolInput):

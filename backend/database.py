@@ -1,4 +1,4 @@
-"""Local SQLite persistence for the single-user workspace."""
+"""SQL storage for authentication and isolated paper trading workspaces."""
 
 import os
 from pathlib import Path
@@ -8,7 +8,10 @@ from sqlalchemy import (
     Boolean, CheckConstraint, Column, Float, ForeignKey, Integer, MetaData,
     String, Table, UniqueConstraint, create_engine, event,
 )
-from sqlalchemy.engine import URL
+from sqlalchemy.engine import URL, make_url
+from sqlalchemy.dialects.postgresql import insert as postgres_insert
+from sqlalchemy.dialects.sqlite import insert as sqlite_insert
+from sqlalchemy.schema import CreateSchema
 
 ROOT = Path(__file__).resolve().parents[1]
 load_dotenv(ROOT / ".env")
@@ -69,6 +72,53 @@ def make_engine(path):
     return engine
 
 
+def upsert(connection, table):
+    statement = postgres_insert if connection.dialect.name == "postgresql" else sqlite_insert
+    return statement(table)
+
+
+def lock_workspace(connection):
+    """Serialize read-modify-write operations within one workspace transaction."""
+    if connection.dialect.name == "sqlite":
+        connection.exec_driver_sql("BEGIN IMMEDIATE")
+    else:
+        key = connection.get_execution_options()["workspace_lock"]
+        connection.exec_driver_sql("SELECT pg_advisory_xact_lock(%s::bigint)", (key,))
+
+
+def scoped_engine(engine, schema, member_id):
+    return engine.execution_options(schema_translate_map={None: schema}, workspace_lock=member_id)
+
+
+def initialize(engine, *, member=False):
+    if engine.dialect.name == "sqlite":
+        metadata.create_all(engine)
+        return
+    schema = engine.get_execution_options()["schema_translate_map"][None]
+    with engine.begin() as connection:
+        lock_workspace(connection)
+        connection.execute(CreateSchema(schema, if_not_exists=True))
+        tables = [t for t in metadata.sorted_tables if not member or t.name not in
+                  {"owner_credentials", "member_credentials", "login_session"}]
+        metadata.create_all(connection, tables=tables)
+
+
+def postgres_engine(value, namespace="vanguard"):
+    url = make_url(value)
+    if url.get_backend_name() not in {"postgres", "postgresql"} or not url.host:
+        raise ValueError("Provide a Postgres connection URL with a hostname")
+    url = url.set(drivername="postgresql+psycopg")
+    if url.host not in {"localhost", "127.0.0.1", "::1"}:
+        url = url.update_query_dict({"sslmode": "verify-full", "sslrootcert": "system"})
+    engine = create_engine(
+        url, pool_pre_ping=True, pool_size=4, max_overflow=2, pool_timeout=15,
+        hide_parameters=True, connect_args={"connect_timeout": 10, "prepare_threshold": None},
+    )
+    return scoped_engine(engine, namespace, 0)
+
+
 def default_engine():
+    if os.getenv("DATABASE_URL"):
+        return postgres_engine(os.environ["DATABASE_URL"], os.getenv("VANGUARD_DB_SCHEMA", "vanguard"))
     path = os.getenv("VANGUARD_DB_PATH", "data/vanguard.sqlite3")
     return make_engine(ROOT / path)

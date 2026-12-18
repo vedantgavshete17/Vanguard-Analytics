@@ -14,9 +14,10 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from sqlalchemy import delete, insert, select, update
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from backend.database import ROOT, alert_events, alerts, default_engine, metadata, positions, watchlist
+from backend.database import (
+    ROOT, alert_events, alerts, default_engine, initialize, lock_workspace, positions, upsert, watchlist,
+)
 from backend.kite_stop_loss import kite_router, kite_settings, run_worker
 from backend.login import install_login
 from backend.owner_credentials import credentials
@@ -72,7 +73,7 @@ def portfolio_rows(connection):
 
 def evaluate_alerts(engine, quote_source=quote_or_none):
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         active_alerts = connection.execute(select(alerts).where(alerts.c.active)).mappings().all()
         quotes = {}
         for alert in active_alerts:
@@ -113,9 +114,9 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
 
     @asynccontextmanager
     async def lifespan(_app):
-        metadata.create_all(engine)
+        initialize(engine)
         if auth_engine is not None:
-            metadata.create_all(auth_database)
+            initialize(auth_database)
         stop = asyncio.Event()
         worker = asyncio.create_task(run_worker(engine, kite, kite_live, stop)) if kite and not demo else None
         monitoring = asyncio.create_task(run_position_alerts(workspaces, alert_quote, None if demo else kite, stop))
@@ -211,7 +212,7 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
     @app.post("/api/watchlist", status_code=201)
     def add_watchlist(body: SymbolInput, request: Request):
         with workspaces.for_request(request).begin() as connection:
-            result = connection.execute(sqlite_insert(watchlist).values(symbol=body.symbol).on_conflict_do_nothing())
+            result = connection.execute(upsert(connection, watchlist).values(symbol=body.symbol).on_conflict_do_nothing())
             if not result.rowcount:
                 raise HTTPException(409, "Symbol is already on the watchlist")
         return body

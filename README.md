@@ -12,7 +12,7 @@ py -3.13 -m venv .venv
 .\.venv\Scripts\python.exe demo_app.py
 ```
 
-Open http://127.0.0.1:8010/login. The terminal prints a temporary password for username reviewer. Keep that terminal open. Visitors can also create an account with email and password. Each account gets its own simulation workspace. Demo state is temporary unless VANGUARD_DEMO_STATE_DIR points to persistent storage. A restart ends sessions.
+Open http://127.0.0.1:8010/login. The terminal prints a temporary password for username reviewer. Keep that terminal open. Visitors can also create an account with email and password. Each account gets its own simulation workspace. Demo state is temporary unless VANGUARD_DEMO_STATE_DIR points to persistent storage. The local demo defaults to temporary state. Hosted deployments require PostgreSQL.
 
 ## Reviewer walkthrough
 
@@ -25,4 +25,7 @@ Open http://127.0.0.1:8010/login. The terminal prints a temporary password for u
 
 ## Host on Render
 
-Use the provided render.yaml in a Git repository that contains only this package. Connect the repository as a Render Blueprint and set VANGUARD_DEMO_PASSWORD to a unique reviewer password in the host's environment. Give reviewers the HTTPS URL, username reviewer, and that password. The free service can sleep when idle, and temporary demo accounts and workspace data reset on restart unless VANGUARD_DEMO_STATE_DIR points to a persistent disk. The demo URL is marked noindex.
+
+Set VANGUARD_DEMO_PASSWORD and DATABASE_URL in the Render service environment. Use a dedicated empty PostgreSQL database with a direct connection URL and a role that can create schemas. External connections require a trusted TLS certificate. The app creates vanguard_demo and vanguard_demo_member_<id> schemas at startup or first use. Never put the URL in Git. Hosted startup fails if the URL is missing or the database is unreachable.
+
+Existing temporary SQLite data is not imported. Set up the database before redeploying. Accounts and paper portfolios created on PostgreSQL persist across app restarts. A session lasts eight hours, or 30 days if you choose to stay signed in on a private device. Sign out to revoke the current session. Changing your password or MFA revokes other sessions. Incomplete MFA challenges end on restart. Data retention and backups depend on the database provider.

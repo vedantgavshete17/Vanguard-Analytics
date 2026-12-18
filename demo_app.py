@@ -22,9 +22,17 @@ if owner_db and PORT:
 if owner_db and not Path(owner_db).is_file():
     raise RuntimeError("The original account database does not exist")
 
+# A hosted restart must never silently switch users to an empty SQLite database.
+if PORT and not os.getenv("DATABASE_URL"):
+    raise RuntimeError("Hosted Vanguard requires DATABASE_URL for durable accounts")
+if owner_db and os.getenv("DATABASE_URL"):
+    raise RuntimeError("Linked local credentials cannot be mixed with hosted data")
+os.environ["VANGUARD_DB_SCHEMA"] = "vanguard_demo"
 state_directory = os.getenv("VANGUARD_DEMO_STATE_DIR")
-state_path = Path(state_directory) if state_directory else Path(tempfile.mkdtemp(prefix="vanguard-conference-"))
-state_path.mkdir(parents=True, exist_ok=True)
+if not os.getenv("DATABASE_URL"):
+    state_path = Path(state_directory) if state_directory else Path(tempfile.mkdtemp(prefix="vanguard-conference-"))
+    state_path.mkdir(parents=True, exist_ok=True)
+    os.environ["VANGUARD_DB_PATH"] = str(state_path / "reviewer.sqlite3")
 
 password = os.getenv("VANGUARD_DEMO_PASSWORD")
 if PORT and not password:
@@ -39,8 +47,7 @@ for key in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "KITE_USER_ID", "VANGUARD_KITE_
     os.environ[key] = ""
 os.environ.update(VANGUARD_KITE_LIVE="false",
                   VANGUARD_LOGIN_USERNAME="" if owner_db else "reviewer",
-                  VANGUARD_LOGIN_PASSWORD="" if owner_db else password,
-                  VANGUARD_DB_PATH=str(state_path / "reviewer.sqlite3"))
+                  VANGUARD_LOGIN_PASSWORD="" if owner_db else password)
 
 from backend import main
 from backend.database import make_engine
@@ -114,7 +121,10 @@ def evaluate_workspaces(tick):
 async def watch_demo_alerts(stop):
     while not stop.is_set():
         tick = current_tick()
-        await asyncio.to_thread(evaluate_workspaces, tick)
+        try:
+            await asyncio.to_thread(evaluate_workspaces, tick)
+        except Exception:
+            logger.exception("Workspace discovery failed. Retrying on next tick.")
         try:
             await asyncio.wait_for(stop.wait(), timeout=TICK_SECONDS)
         except TimeoutError:

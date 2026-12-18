@@ -9,3 +9,5 @@ services:
     envVars:
       - key: VANGUARD_DEMO_PASSWORD
         sync: false
+      - key: DATABASE_URL
+        sync: false

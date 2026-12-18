@@ -570,3 +570,5 @@ body:has(#updates[open]) { overflow: hidden; }
 .feed-hint { font-size: .8rem; color: var(--muted); }
 
 body[data-member="0"] .member-account-link { display: none; }
+.login-card .remember { display: flex; align-items: center; gap: .65rem; cursor: pointer; }
+.login-card .remember input { flex: none; width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--blue); }

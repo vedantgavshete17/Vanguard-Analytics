@@ -10,9 +10,8 @@ from typing import Annotated
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import Boolean, Column, Float, Integer, String, Table, delete, func, insert, select
-from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 
-from backend.database import metadata, positions
+from backend.database import lock_workspace, upsert, metadata, positions
 from market_data import STOCKS
 
 logger = logging.getLogger(__name__)
@@ -47,7 +46,7 @@ health = Table("position_alert_health", metadata,
 def record_check(engine, source, status):
     now = time.time()
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         previous = connection.execute(select(health).where(health.c.source == source)).mappings().first()
         interrupted = bool(previous and now - previous["last_check"] > 3 * POLL_SECONDS)
         values = {
@@ -57,7 +56,7 @@ def record_check(engine, source, status):
             "interruptions": (previous["interruptions"] if previous else 0) + int(interrupted),
             "last_interruption": now if interrupted else previous["last_interruption"] if previous else None,
         }
-        connection.execute(sqlite_insert(health).values(source=source, **values)
+        connection.execute(upsert(connection, health).values(source=source, **values)
             .on_conflict_do_update(index_elements=[health.c.source], set_=values))
 
 
@@ -116,7 +115,7 @@ def sync(connection, source, holdings, percentage, quotes, *, gain=False):
             triggered = True
         values = {"cost": cost, "threshold": float(threshold), "triggered": triggered}
         if changed or previous["triggered"] != triggered:
-            connection.execute(sqlite_insert(monitors).values(source=key, symbol=symbol, **values)
+            connection.execute(upsert(connection, monitors).values(source=key, symbol=symbol, **values)
                 .on_conflict_do_update(index_elements=[monitors.c.source, monitors.c.symbol], set_=values))
 
 
@@ -129,7 +128,7 @@ def sync_positions(connection, source, holdings, drop, gain, quotes):
     for symbol, (quantity, cost) in holdings.items():
         price = quotes.get(symbol)
         record = {"quantity": quantity, "cost": cost, "price": float(price) if price is not None else None}
-        connection.execute(sqlite_insert(review_positions).values(source=source, symbol=symbol, **record)
+        connection.execute(upsert(connection, review_positions).values(source=source, symbol=symbol, **record)
             .on_conflict_do_update(index_elements=[review_positions.c.source, review_positions.c.symbol], set_=record))
 
 
@@ -145,7 +144,7 @@ def reconcile_paper(connection, quote):
 
 def evaluate_paper(engine, quote):
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         return reconcile_paper(connection, quote)
 
 
@@ -182,7 +181,7 @@ def evaluate_kite(engine, kite):
         except Exception:
             logger.warning("Kite price unavailable for %s", symbol)
     with engine.begin() as connection:
-        connection.exec_driver_sql("BEGIN IMMEDIATE")
+        lock_workspace(connection)
         values = preferences(connection)
         if values["kite"] is not None or values["kite_gain"] is not None:
             for source, holdings in snapshots.items():
@@ -210,7 +209,10 @@ async def run_position_alerts(workspaces, quote, kite, stop):
             check(workspaces.owner_engine, "Kite", lambda: evaluate_kite(workspaces.owner_engine, kite))
 
     while not stop.is_set():
-        await asyncio.to_thread(poll)
+        try:
+            await asyncio.to_thread(poll)
+        except Exception:
+            logger.exception("Could not load workspaces for alert monitoring")
         try:
             await asyncio.wait_for(stop.wait(), timeout=POLL_SECONDS)
         except TimeoutError:
@@ -240,11 +242,11 @@ def position_alert_router(workspace_for, kite_available, quote):
         database = workspace_for(request)
         values = body.model_dump(exclude_unset=True)
         with database.begin() as connection:
-            connection.exec_driver_sql("BEGIN IMMEDIATE")
+            lock_workspace(connection)
             enabled = {**preferences(connection), **values}
             for table, suffix in ((settings, ""), (gain_settings, "_gain")):
                 params = {source: enabled[source + suffix] for source in ("paper", "kite")}
-                connection.execute(sqlite_insert(table).values(id=1, **params)
+                connection.execute(upsert(connection, table).values(id=1, **params)
                     .on_conflict_do_update(index_elements=[table.c.id], set_=params))
                 for source, names in (("paper", ("Paper",)), ("kite", ("Kite delivery", "Kite intraday"))):
                     if params[source] is None:
