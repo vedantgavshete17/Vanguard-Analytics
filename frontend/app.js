@@ -34,6 +34,17 @@ async function api(path, method = "GET", payload, token) {
   return data;
 }
 
+// Share only the initial dashboard reads with the one-time sign-in briefing.
+const openingReads = new Map();
+function dashboardData(path) {
+  if (document.body.dataset.briefing !== "yes") return api(path);
+  if (openingReads.has(path)) return openingReads.get(path);
+  const read = api(path).finally(() => openingReads.delete(path));
+  openingReads.set(path, read);
+  return read;
+}
+
+
 const activeLoads = new Map();
 
 async function render(id, load) {
@@ -138,7 +149,7 @@ function historyChart(rows) {
     const x = (index) => left + (right - left) * index / Math.max(1, rows.length - 1);
     const y = (price) => bottom - (bottom - top) * (price - bottomPrice) / priceRange;
 
-    context.fillStyle = "#293e59";
+    context.fillStyle = "#aed1e5";
     context.strokeStyle = "#7290ae55";
     context.lineWidth = 1;
     context.textAlign = "right";
@@ -172,9 +183,9 @@ function historyChart(rows) {
     area.addColorStop(.52, "#5488dc38");
     area.addColorStop(1, "#ab55940d");
     const gradient = context.createLinearGradient(left, 0, right, 0);
-    gradient.addColorStop(0, "#007766");
-    gradient.addColorStop(.55, "#235fbd");
-    gradient.addColorStop(1, "#773bb3");
+    gradient.addColorStop(0, "#46f2cc");
+    gradient.addColorStop(.55, "#51ceff");
+    gradient.addColorStop(1, "#bc9aff");
     context.beginPath();
     context.moveTo(x(0), y(prices[0]));
     for (let index = 1; index < prices.length; index += 1) context.lineTo(x(index), y(prices[index]));
@@ -249,7 +260,7 @@ function loadHistory() {
     return;
   }
   selectQuote(symbol);
-  byId("market-data-context").textContent = "Loading data source and date?";
+  byId("market-data-context").textContent = "Loading data source and date…";
   const period = byId("history-period").value;
   return Promise.all([
     render("history-view", async () => {
@@ -259,7 +270,7 @@ function loadHistory() {
         const source = data.source.includes("synthetic") ? "Synthetic daily history" : "Cached daily market history";
         const age = Math.max(0, Math.floor((Date.now() - Date.parse(data.as_of + "T00:00:00+05:30")) / 86400000));
         byId("market-data-context").textContent = source + " through " + data.as_of
-          + (age ? " ? " + age + " calendar days old" : "") + ".";
+          + (age ? " · " + age + " calendar days old" : "") + ".";
       }
       const details = element("details");
       details.append(element("summary", "View OHLCV records"));
@@ -344,10 +355,162 @@ function loadWatchlist() {
   });
 }
 
+function groupHoldings(rows) {
+  const grouped = new Map();
+  for (const row of rows) {
+    const item = grouped.get(row.symbol) ?? { symbol: row.symbol, cost: 0, shares: 0, value: 0, quote: row.quote };
+    item.cost += row.cost_basis;
+    item.shares += Number(row.quantity);
+    item.value = item.value == null || row.market_value == null ? null : item.value + row.market_value;
+    grouped.set(row.symbol, item);
+  }
+  return [...grouped.values()].sort((a, b) => b.cost - a.cost);
+}
+
+function stockDashboard(rows) {
+  const root = element("div", null, "stock-dashboard");
+  const stocks = groupHoldings(rows);
+  const total = stocks.reduce((sum, item) => sum + item.cost, 0);
+  const value = stocks.every(item => item.value != null)
+    ? stocks.reduce((sum, item) => sum + item.value, 0) : null;
+  const layout = element("div", null, "stock-layout");
+  const legend = element("div", null, "stock-legend");
+  const panel = element("div", null, "stock-panel");
+  panel.tabIndex = -1;
+  const svgNode = tag => document.createElementNS("http://www.w3.org/2000/svg", tag);
+  const pie = svgNode("svg");
+  pie.setAttribute("viewBox", "-106 -106 212 212");
+  pie.setAttribute("aria-hidden", "true");
+  const dial = element("div", null, "stock-dial");
+  const core = element("div", null, "stock-core");
+  core.setAttribute("aria-hidden", "true");
+  const name = element("span");
+  const reading = element("strong");
+  const unit = element("span");
+  core.append(name, reading, unit);
+  dial.append(pie, core);
+  layout.append(dial, legend);
+  root.append(layout);
+
+  let current = null;
+  function preview(stock) {
+    name.textContent = stock ? stock.symbol : "Portfolio";
+    reading.textContent = stock ? stock.label : stocks.length;
+    unit.textContent = stock ? "Invested" : stocks.length === 1 ? "Stock" : "Stocks";
+    for (const item of stocks) {
+      item.slice.classList.toggle("dim", !!stock && item !== stock);
+      item.slice.classList.toggle("highlight", item === stock);
+      item.button.classList.toggle("highlight", item === stock);
+    }
+  }
+  if (!stocks.length) {
+    dial.classList.add("empty");
+    preview(null);
+    const add = element("button", "Add first holding");
+    add.onclick = () => {
+      const form = byId("portfolio-form");
+      form.closest("details").open = true;
+      form.elements.symbol.focus();
+    };
+    legend.append(element("h3", "Start your stock mix"),
+      element("p", "Add a simulated holding to see how your money is split across stocks and track gains and losses."), add);
+    return root;
+  }
+  const list = element("div", null, "stock-list");
+  const labels = element("div", null, "stock-labels");
+  labels.append(element("span", "Stock"), element("span", "Invested"), element("span", "Share"));
+  legend.append(element("h3", "Investment split"),
+    element("p", "Select a slice or stock to see its details. Each slice shows a share of your total purchase cost."),
+    labels, list);
+  root.append(panel);
+
+  function show(selected, scroll = true) {
+    current = selected;
+    preview(current);
+    const item = selected ?? { cost: total, value };
+    const gain = item.value == null ? null : item.value - item.cost;
+    const heading = element("div", null, "section-heading");
+    heading.append(element("h3", selected ? item.symbol : "All stocks (" + stocks.length + ")"));
+    if (selected) {
+      const reset = element("button", "Show all stocks");
+      reset.onclick = () => {
+        show(null, false);
+        item.button.focus({ preventScroll: true });
+        preview(null);
+        layout.scrollIntoView({ block: "center" });
+      };
+      heading.append(reset);
+    }
+    for (const stock of stocks) {
+      stock.button.setAttribute("aria-pressed", String(stock === selected));
+    }
+    const stats = element("dl", null, "market-stats");
+    function stat(label, number, style) {
+      const cell = element("div");
+      cell.append(element("dt", label), element("dd", number, style));
+      stats.append(cell);
+    }
+    stat("Amount invested", money(item.cost));
+    stat("Value at cached close", money(item.value));
+    stat("Gain or loss", gain == null ? "Unavailable" : money(gain) + " (" + percent(gain / item.cost) + ")",
+      gain > 0 ? "stock-up" : gain < 0 ? "stock-down" : "");
+    if (selected) {
+      stat("Shares owned", item.shares.toLocaleString("en-IN", {maximumFractionDigits: 10}));
+      stat("Average buy price", money(item.cost / item.shares));
+      stat("Close · " + (item.quote?.as_of ?? "No quote"), money(item.quote?.price));
+    }
+    panel.replaceChildren(heading, stats);
+    if (gain == null) panel.append(element("p", "Missing cached prices prevent a full valuation."));
+    else panel.append(element("p", "Gains and losses reflect shares you still own. Prices may have changed since the cached close."));
+    if (scroll) {
+      panel.focus({ preventScroll: true });
+      panel.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "instant" : "smooth", block: "center" });
+    }
+  }
+
+  const colors = ["#47eaff", "#638aff", "#b194ff", "#ffb75d", "#3ce4b0", "#ff779a"];
+  let start = 0;
+  const point = angle => [100 * Math.sin(angle), -100 * Math.cos(angle)].join(" ");
+  stocks.forEach((stock, index) => {
+    const share = stock.cost / total;
+    const label = share < .0005 ? "<0.1%" : percent(share);
+    const end = start + 2 * Math.PI * share;
+    stock.label = label;
+    const color = colors[index] ?? "hsl(" + ((index * 137.508) % 360) + " 78% 68%)";
+    const slice = svgNode(stocks.length === 1 ? "circle" : "path");
+    if (stocks.length === 1) slice.setAttribute("r", "100");
+    else slice.setAttribute("d", "M0 0 L" + point(start) + " A100 100 0 " + (share > .5 ? 1 : 0) + " 1 " + point(end) + " Z");
+    start = end;
+    slice.setAttribute("fill", color);
+    const title = svgNode("title");
+    title.textContent = stock.symbol + " · " + label + " · " + money(stock.cost);
+    slice.append(title);
+    pie.append(slice);
+    const button = element("button");
+    const dot = element("span");
+    button.style.setProperty("--stock", color);
+    button.style.setProperty("--fraction", share);
+    button.append(dot, element("strong", stock.symbol), element("span", money(stock.cost)), element("b", label));
+    list.append(button);
+    stock.slice = slice;
+    stock.button = button;
+    slice.onclick = button.onclick = () => show(stock);
+    button.onfocus = () => preview(stock);
+    button.onblur = () => preview(current);
+    for (const target of [button, slice]) {
+      target.onmouseenter = () => preview(stock);
+      target.onmouseleave = () => preview(current);
+    }
+  });
+  show(null, false);
+  return root;
+}
+
 function loadPortfolio() {
   return render("position-rows", async () => {
-    const rows = await api("/portfolio");
-    return [table(["Symbol", "Quantity", "Average cost", "Market value", "Unrealized P/L", "Cached as of", "Action"],
+    const rows = await dashboardData("/portfolio");
+    if (!rows.length) return [stockDashboard(rows)];
+    return [stockDashboard(rows), element("h3", "All holdings"), table(["Symbol", "Quantity", "Average cost", "Market value", "Unrealized P/L", "Cached as of", "Action"],
       rows.map((row) => [row.symbol, row.quantity, money(row.average_cost), money(row.market_value),
         money(row.unrealized_pl), row.quote?.as_of, removeButton("/portfolio/" + row.id, reloadHoldings, row.symbol + " position")]),
       "No simulated positions.")];
@@ -368,7 +531,7 @@ let latestAlertEvents;
 
 function loadAlerts(snapshot) {
   return render("alert-rows", async () => {
-    const data = snapshot ?? await api("/alerts");
+    const data = snapshot ?? await dashboardData("/alerts");
     latestAlertEvents = data.events[0]?.id ?? null;
     const symbols = new Map(data.alerts.map((alert) => [alert.id, alert.symbol]));
     return [table(["Symbol", "Direction", "Threshold", "Last evaluated", "Action"],
@@ -426,7 +589,7 @@ function bindForm(id, path, reload) {
 }
 
 function renderTopGainers(quotes, session, source) {
-  const colors = ["#769bbd", "#7fae9e", "#a699c3", "#c5a0b5", "#c7ac83"];
+  const colors = ["#47eaff", "#638aff", "#b194ff", "#ffb75d", "#3ce4b0"];
   const gainers = quotes.filter(quote => Number.isFinite(quote.change_pct) && quote.change_pct > 0)
     .sort((a, b) => b.change_pct - a.change_pct || a.symbol.localeCompare(b.symbol)).slice(0, colors.length);
   const pie = byId("gainers-pie");
@@ -476,7 +639,7 @@ async function loadDashboard() {
       void loadHistory();
       const stats = byId("market-stats");
       stats.hidden = true;
-      const quotes = await api("/stocks");
+      const quotes = await dashboardData("/stocks");
       const latest = quotes.reduce((date, quote) => quote.as_of > date ? quote.as_of : date, "");
       const current = quotes.filter((quote) => quote.as_of === latest && Number.isFinite(quote.change_pct));
       renderTopGainers(current, latest, "Synthetic daily closes");
@@ -524,7 +687,7 @@ async function loadDashboard() {
         }
         button.append(element("strong", quote.symbol), price,
           element("small", quote.as_of
-            ? ("Reference close") + " · " + quote.as_of
+            ? "Reference close" + " · " + quote.as_of
             : "No cached close"));
         button.addEventListener("click", () => {
           byId("history-symbol").value = quote.symbol;
@@ -824,7 +987,7 @@ async function refreshPositionAlerts(showSettings = false) {
   if (checkingPositionAlerts) return;
   checkingPositionAlerts = true;
   try {
-    const data = await api("/position-alerts");
+    const data = await dashboardData("/position-alerts");
     if (showSettings) {
       for (const source of positionAlertFields) positionSettings.elements[source].value = data.settings[source] ?? "";
       byId("kite-auto-setting").hidden = !data.kite_available;
@@ -992,7 +1155,7 @@ async function loadKiteRules() {
     kiteClockOffset = data.server_time - Date.now() / 1000;
     byId("kite-panel").hidden = !data.configured;
     byId("kite-status").textContent = !data.configured ? "Kite is not configured."
-      : data.live ? "Live mode. Expired rules can place real orders." : "Demo broker ? Simulation mode.";
+      : data.live ? "Live mode. Expired rules can place real orders." : "Demo broker · Simulation mode.";
     const rows = data.rules.map((rule) => {
       const status = element("span", rule.state);
       if (rule.state === "countdown") status.dataset.deadline = rule.deadline;
