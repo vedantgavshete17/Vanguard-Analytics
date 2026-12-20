@@ -572,3 +572,37 @@ body:has(#updates[open]) { overflow: hidden; }
 body[data-member="0"] .member-account-link { display: none; }
 .login-card .remember { display: flex; align-items: center; gap: .65rem; cursor: pointer; }
 .login-card .remember input { flex: none; width: 1.15rem; height: 1.15rem; min-height: 0; margin: 0; accent-color: var(--blue); }
+
+#rag { width:min(44rem,96vw); max-height:90dvh; overflow:auto; color:var(--ink); background:var(--surface); border:1px solid var(--line); border-radius:1rem; }
+#rag::backdrop { background:#0009 }
+#rag form:first-child { float:right }
+#rag button, #rag-open { padding:.6rem; margin:.2rem; background:var(--hover); color:var(--blue); border:1px solid var(--line); border-radius:.5rem; cursor:pointer }
+#rag-form { display:flex; flex-wrap:wrap; position:sticky; bottom:-1rem; background:var(--surface); padding:.4rem 0 }
+#rag input { flex:1; min-width:7rem; padding:.6rem }
+#rag-log { overflow-wrap:anywhere; margin-top:1rem }
+#rag article, #rag article div { padding:.85rem; margin:.6rem 0; border:1px solid var(--line); border-radius:.7rem }
+#rag article div { background:var(--subtle); color:var(--blue) }
+#rag article div p { margin:.2rem; color:var(--ink) }
+#rag .rag-user { margin:1rem 0 .45rem auto; padding:.65rem 1rem; width:fit-content; max-width:88%; background:var(--selected); border-radius:1rem 1rem .2rem 1rem }
+#rag article > strong { color:var(--blue) }
+#rag article small { color:var(--muted) }
+#rag details { margin:.7rem 0 }
+#rag article details div { overflow:auto; padding:.25rem }
+#rag table { width:100%; min-width:0; font-size:.9rem }
+#rag th, #rag td { text-align:left; white-space:pre-line; overflow-wrap:normal; min-width:6rem; padding:.5rem; vertical-align:top }
+#rag td label { display:block }
+#rag article > button { display:block; font-size:.83rem }
+#rag-form { gap:.2rem; bottom:-1rem }
+@media(max-width:520px) {
+  #rag-form input { flex-basis:100%; width:100% }
+  #rag-form button { flex:1; padding:.4rem; font-size:.85rem }
+}
+
+.daily-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:.65rem; margin:.85rem 0 }
+.daily-grid > div { background:var(--subtle); border:1px solid var(--line); border-radius:.75rem; padding:.85rem; min-width:0 }
+.daily-grid dt, #market-pulse p { color:var(--muted); font-size:.9rem; margin:.3rem 0 }
+.daily-grid dd { margin:0; font-size:1.1rem; font-weight:600; font-variant-numeric:tabular-nums }
+.daily-grid strong { display:block; margin-bottom:.4rem }
+.daily-grid button { margin-right:.8rem; padding-block:.4rem }
+#stock-snapshot details { margin-bottom:1rem; padding:.8rem; background:var(--subtle); border-radius:.65rem }
+#stock-snapshot summary { color:var(--blue); cursor:pointer }
