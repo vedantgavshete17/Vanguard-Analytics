@@ -400,9 +400,23 @@ function loadHistory() {
         element("p", "Next-session estimate: " + (forecast.direction === "up" ? "Higher close" : "Flat or lower close"), "model-outlook"),
         element("p", "For the trading session after " + forecast.as_of + " (synthetic history). This estimate may already be outdated. Historical accuracy is not forecast confidence."),
       ] : [];
+      const scenario = data.preopen_scenario;
+      const labels = {up: "Higher close", flat_or_down: "Flat or lower close", skip: "No signal · below the selection threshold"};
+      const comparison = [
+        element("h3", "Pre-open scenario · experimental"),
+        element("p", scenario ? labels[scenario.direction] : "Scenario unavailable", "model-outlook"),
+        element("p", "Synthetic stocks with flat overnight ETF returns. No live market data."),
+        element("h3", "Separate historical study · 20 stocks"),
+        element("p", "Jan 2025 – Dec 2026 · Real historical inputs including overnight ETF moves. These figures do not measure the simulation above."),
+        table(["Pre-open model", "Accuracy", "Coverage"], [
+          ["All 9,700 cases", "54.03%", "100%"],
+          ["2,201 selected cases", "58.97%", "22.69%"],
+        ], "No results."),
+        element("p", "The model skipped 77.31% of cases in selective mode. Historical results include opening gaps and do not predict trading returns."),
+      ];
       return [...outlook, element("p", "Historical directional accuracy " + percent(data.accuracy)
         + " · Training-majority baseline " + percent(data.baseline_accuracy)),
-      element("p", data.test_samples + " held-out sessions, " + data.test_start + " to " + data.test_end + "."), ...evidence];
+      element("p", data.test_samples + " held-out sessions, " + data.test_start + " to " + data.test_end + "."), ...evidence, ...comparison];
     }),
   ]);
 }

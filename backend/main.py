@@ -207,7 +207,12 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
             rows = get_history(symbol)
         except FileNotFoundError:
             return {"symbol": symbol, "status": "unavailable", "reason": "Cached history is unavailable."}
-        return {"symbol": symbol, **evaluate_direction(rows)}
+        from ml_engine.scenario import scenarios
+        try:
+            scenario = scenarios().get(symbol)
+        except (OSError, ValueError, IndexError):
+            scenario = None
+        return {"symbol": symbol, "preopen_scenario": scenario, **evaluate_direction(rows)}
 
     @app.get("/api/screener", response_model=list[ScreenerRow])
     def screener():
