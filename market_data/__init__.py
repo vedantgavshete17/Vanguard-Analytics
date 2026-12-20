@@ -1,4 +1,4 @@
-"""NSE daily history and delayed closing quotes from the local cache."""
+"""Synthetic NSE daily history and stale closing quotes from the local cache."""
 
 from pathlib import Path
 
@@ -12,6 +12,15 @@ STOCKS = [
     "NTPC", "POWERGRID", "HINDUNILVR", "BAJFINANCE", "TATASTEEL",
     "ONGC", "ADANIPORTS",
 ]
+NAMES = {
+    "RELIANCE":"Reliance Industries", "TCS":"Tata Consultancy Services", "INFY":"Infosys",
+    "HDFCBANK":"HDFC Bank", "ICICIBANK":"ICICI Bank", "SBIN":"State Bank of India",
+    "ITC":"ITC", "LT":"Larsen & Toubro", "AXISBANK":"Axis Bank", "WIPRO":"Wipro",
+    "MARUTI":"Maruti Suzuki India", "SUNPHARMA":"Sun Pharmaceutical Industries",
+    "TITAN":"Titan Company", "NTPC":"NTPC", "POWERGRID":"Power Grid Corporation of India",
+    "HINDUNILVR":"Hindustan Unilever", "BAJFINANCE":"Bajaj Finance", "TATASTEEL":"Tata Steel",
+    "ONGC":"Oil and Natural Gas Corporation", "ADANIPORTS":"Adani Ports and Special Economic Zone",
+}
 PRICE_COLUMNS = ["open", "high", "low", "close"]
 COLUMNS = ["date", *PRICE_COLUMNS, "volume"]
 PERIODS = {
@@ -97,7 +106,7 @@ def get_stock_quote(symbol):
     change = float((closes[-1] / closes[-2] - 1) * 100) if len(closes) > 1 else None
     return {
         "symbol": symbol,
-        "name": None,
+        "name": NAMES[symbol],
         "price": float(closes[-1]),
         "change_pct": change if change is not None and np.isfinite(change) else None,
         "currency": "INR",
@@ -116,7 +125,7 @@ def get_all_quotes():
         except FileNotFoundError:
             quotes.append({
                 "symbol": symbol,
-                "name": None,
+                "name": NAMES[symbol],
                 "price": None,
                 "change_pct": None,
                 "currency": "INR",

@@ -154,6 +154,15 @@ def create_app(engine=None, *, alert_quote=quote_or_none, auth_engine=None, demo
     app.include_router(trade_router(engine, workspace_for=workspaces.for_request, alert_quote=alert_quote))
     app.include_router(position_alert_router(workspaces.for_request, bool(kite) and not demo, alert_quote))
     install_login(app, auth_database, demo=demo, linked_owner=auth_engine is not None)
+    from backend import rag
+    rag.install(app, workspaces, portfolio_rows)
+
+    from market_data.overview import Overview
+    overview = Overview()
+
+    @app.get("/api/market-overview")
+    def market_overview(refresh: bool = False):
+        return overview.read(refresh)
 
     @app.get("/api/health")
     def health():

@@ -250,7 +250,107 @@ function selectQuote(symbol) {
   }
 }
 
+let daily = {};
+let overviewTimer;
+let failures = 0;
+let checking = false;
+const ist = iso => new Date(iso).toLocaleString("en-IN", {timeZone:"Asia/Kolkata", hour12:false}) + " IST";
+
+function paintStock() {
+  const target = byId("stock-snapshot");
+  const row = daily[byId("history-symbol").value];
+  if (!row) {
+    target.textContent = "Daily analysis unavailable for this symbol.";
+    return;
+  }
+  const title = element("h3", row.name + " · " + row.symbol);
+  const cards = element("dl", null, "daily-grid");
+  const delta = row.change == null ? "Unavailable" : (row.change > 0 ? "+" : "") + money(row.change) + " (" + row.pct.toFixed(2) + "%)";
+  for (const [label,value] of [
+    ["Synthetic close · " + row.as_of, money(row.close)],
+    ["Daily change",delta], ["Previous close",money(row.previous)],
+    ["Shares traded",row.volume.toLocaleString("en-IN")],
+    ["Rule signal",row.signal || "Unavailable"],
+    ["Daily volatility",row.volatility == null ? "Unavailable" : (100 * row.volatility).toFixed(2) + "%"]
+  ]) {
+    const card = element("div");
+    card.append(element("dt",label),element("dd",value));
+    cards.append(card);
+  }
+  target.replaceChildren(title,cards);
+  if (row.score == null) {
+    target.append(element("p","Insufficient valid history to calculate a screening score."));
+    return;
+  }
+  const details = element("details");
+  details.append(element("summary","Understand the indicators · " + row.score + "/100 rule points"));
+  const rsi = row.rsi > 70 ? "Strong recent gains can signal overbought conditions. A fall is not certain." :
+    row.rsi < 30 ? "Losses dominate recent moves. A rebound is not certain." : "Above 50, recent gains outweigh losses. Below 50, losses outweigh gains.";
+  const parts = Object.entries(row.score_breakdown).map(([key,value]) => key + " " + value).join(" · ");
+  for (const [label,text] of [
+    ["Score",parts + ". Higher totals rank first. Ties are alphabetical."],
+    ["RSI (14) · " + row.rsi.toFixed(2), rsi],
+    ["SMA", "Equal-weight closing averages over 20 and 50 sessions are " + money(row.sma_20) + " and " + money(row.sma_50) + "."],
+    ["EMA", "Recent prices count more. The 12 and 26 session averages are " + money(row.ema_12) + " and " + money(row.ema_26) + "."],
+    ["MACD", "The difference between those EMAs is " + row.macd.toFixed(2) + ". Its smoothed signal is " + row.macd_signal.toFixed(2) + ". The histogram measures their gap (" + row.macd_histogram.toFixed(2) + ")."],
+    ["Volume", "Shares traded were " + row.volume_ratio.toFixed(2) + " times the preceding 20-session average."],
+    ["Momentum", "The closing price changed " + percent(row.momentum) + " over five sessions."],
+    ["Volatility", "The spread of 20 daily returns measures movement in either direction."],
+    ["Maximum drawdown", "The largest fall from a prior closing peak over the full snapshot was " + percent(row.drawdown) + "."]
+  ]) {
+    const line = element("p");
+    line.append(element("strong",label+" · "),document.createTextNode(text));
+    details.append(line);
+  }
+  target.append(details);
+}
+
+async function refreshOverview(manual=false) {
+  if (checking) return;
+  checking = true;
+  clearTimeout(overviewTimer);
+  let delay = 300;
+  const root = byId("market-pulse");
+  try {
+    const view = await api("/market-overview" + (manual ? "?refresh=true" : ""));
+    if (view.mode !== "synthetic") throw new Error("Unexpected source");
+    daily = view.rows;
+    delay = view.refresh_seconds;
+    failures = 0;
+    const rows = Object.values(daily);
+    const date = rows.map(r=>r.as_of).sort().at(-1);
+    const current = rows.filter(r=>r.as_of===date);
+    const losers = current.filter(r=>r.pct<0).sort((a,b)=>a.pct-b.pct);
+    const volatile = current.filter(r=>Number.isFinite(r.volatility)).sort((a,b)=>b.volatility-a.volatility);
+    const note = view.checked_ist ? "Last successful cache read " + ist(view.checked_ist) : "Cache unavailable";
+    root.replaceChildren(element("p", view.session + " · NSE weekday schedule only. Holidays and special sessions unverified. " + note + "."),
+      element("p","Stale synthetic daily closes · No exchange feed. NIFTY 50 and SENSEX unavailable."));
+    if (view.missing.length) root.append(element("p", (view.retained ? "Refresh failed. Showing prior snapshot. " : "Unavailable: ") + view.missing.join(", ")));
+    const grid = element("div",null,"daily-grid");
+    for (const [label,items,metric] of [["Largest declines",losers,r=>r.pct],["Most volatile · daily",volatile,r=>100*r.volatility]]) {
+      const box = element("div");
+      box.append(element("strong",label + " · selected stocks"));
+      for (const r of items.slice(0,3)) {
+        const link = element("button",r.symbol+" "+metric(r).toFixed(2)+"%","stock-link");
+        link.onclick=()=>openStock(r.symbol);
+        box.append(link);
+      }
+      if (!items.length) box.append(element("p", current.length && items===losers ? "No declines" : "Unavailable"));
+      grid.append(box);
+    }
+    root.append(grid);
+    paintStock();
+  } catch {
+    delay = Math.min(900,15*2**Math.min(6,failures++));
+    root.textContent="Refresh unavailable. Any displayed figures are stale synthetic data. Retrying in "+delay+" seconds.";
+  } finally {
+    checking=false;
+    overviewTimer=setTimeout(()=>refreshOverview(),delay*1000);
+  }
+}
+
 function loadHistory() {
+  paintStock();
   const symbol = byId("history-symbol").value;
   if (!symbol) {
     for (const id of ["history-view", "model-view"]) {
@@ -298,7 +398,7 @@ function loadHistory() {
       ] : [];
       const outlook = forecast ? [
         element("p", "Next-session estimate: " + (forecast.direction === "up" ? "Higher close" : "Flat or lower close"), "model-outlook"),
-        element("p", "For the trading session after " + forecast.as_of + " (cached data)."),
+        element("p", "For the trading session after " + forecast.as_of + " (synthetic history). This estimate may already be outdated. Historical accuracy is not forecast confidence."),
       ] : [];
       return [...outlook, element("p", "Historical directional accuracy " + percent(data.accuracy)
         + " · Training-majority baseline " + percent(data.baseline_accuracy)),
@@ -319,11 +419,11 @@ let screenerRows = [];
 function showRankings(rows) {
   const query = byId("rank-filter").value.trim().toUpperCase();
   const signal = byId("rank-signal").value;
-  const filtered = rows.filter((row) => row.symbol.includes(query) && (!signal || row.signal === signal));
+  const filtered = rows.filter((row) => (row.symbol.includes(query) || daily[row.symbol]?.name.toUpperCase().includes(query)) && (!signal || row.signal === signal));
   if (byId("rank-sort").value === "symbol") {
     filtered.sort((a, b) => a.symbol.localeCompare(b.symbol));
   }
-  return table(["Rank", "Symbol", "Score", "Signal", "Components", "Cached as of"],
+  return table(["Rank", "Symbol", "Rule score / 100", "Signal", "Points by component", "Synthetic close date"],
     filtered.map((row) => {
       const stock = element("button", row.symbol, "stock-link");
       stock.type = "button";
@@ -535,12 +635,12 @@ function loadAlerts(snapshot) {
     latestAlertEvents = data.events[0]?.id ?? null;
     const symbols = new Map(data.alerts.map((alert) => [alert.id, alert.symbol]));
     return [table(["Symbol", "Direction", "Threshold", "Last evaluated", "Action"],
-      data.alerts.map((row) => [row.symbol, row.direction, money(row.threshold), row.last_as_of ?? "Pending",
+      data.alerts.map((row) => [row.symbol, row.direction, money(row.threshold), row.last_as_of ? ist(row.last_as_of) : "Pending",
         removeButton("/alerts/" + row.id, loadAlerts, row.symbol + " alert")]), "No price alerts configured."),
     element("h3", "Alert events"),
     table(["Symbol", "Observed price", "Quote time", "Recorded at"], data.events.map((event) =>
-      [symbols.get(event.alert_id), money(event.observed_price), new Date(event.observed_as_of).toLocaleTimeString(),
-        new Date(event.triggered_at).toLocaleString()]), "No alert events.")];
+      [symbols.get(event.alert_id), money(event.observed_price), ist(event.observed_as_of),
+        ist(event.triggered_at)]), "No alert events.")];
   });
 }
 
@@ -602,7 +702,7 @@ function renderTopGainers(quotes, session, source) {
     pie.style.removeProperty("background");
     return;
   }
-  caption.textContent = source + " ? " + session + " ? Slices are proportional to percentage gains.";
+  caption.textContent = source + " · " + session + " · Slices are proportional to percentage gains.";
   byId("gainers-leader").textContent = gainers[0].symbol;
   byId("gainers-leader-value").textContent = "+" + gainers[0].change_pct.toFixed(2) + "%";
   const total = gainers.reduce((sum, row) => sum + row.change_pct, 0);
@@ -646,7 +746,7 @@ async function loadDashboard() {
       const advancing = current.filter((quote) => quote.change_pct > 0).length;
       const declining = current.filter((quote) => quote.change_pct < 0).length;
       stats.replaceChildren(...[
-        ["NSE stocks with quotes", quotes.filter((quote) => quote.price !== null).length + " / " + quotes.length],
+        ["Selected equities with closes", quotes.filter((quote) => quote.price !== null).length + " / " + quotes.length],
         ["Latest cached session", latest || "Unavailable"],
       ].map(([label, value]) => {
         const metric = element("div");
@@ -685,7 +785,7 @@ async function loadDashboard() {
           const style = quote.change_pct < 0 ? "quote-change negative" : "quote-change";
           price.append(element("span", sign + quote.change_pct.toFixed(2) + "%", style));
         }
-        button.append(element("strong", quote.symbol), price,
+        button.append(element("strong", quote.symbol), price, element("small",quote.name || quote.symbol),
           element("small", quote.as_of
             ? "Reference close" + " · " + quote.as_of
             : "No cached close"));
@@ -958,10 +1058,10 @@ function reviewButton(event, positions) {
     const observedPrice = position.price ?? event.observed_price;
     const profit = (observedPrice - position.cost) * position.quantity;
     const change = (observedPrice / position.cost - 1) * 100;
-    byId("position-review-current").textContent = position.symbol + " ? " + position.source + " ? "
+    byId("position-review-current").textContent = position.symbol + " · " + position.source + " · "
       + position.quantity + " shares at " + money(position.cost) + " average cost. "
       + (position.price == null ? "Alert quote " : "Last observed quote ") + money(observedPrice)
-      + " ? Estimated unrealized P/L " + money(profit) + " (" + percent(change / 100) + ").";
+      + " · Estimated unrealized P/L " + money(profit) + " (" + percent(change / 100) + ").";
     reviewForm.elements.quantity.value = 1;
     reviewForm.elements.price.value = position.price ?? event.observed_price;
     byId("position-review").hidden = false;
@@ -1014,8 +1114,8 @@ async function refreshPositionAlerts(showSettings = false) {
       const stale = data.server_time - row.last_check > data.poll_seconds * 3;
       const status = stale ? "checks overdue" : ({ok: "checking", quotes_unavailable: "some quotes unavailable",
         check_failed: "last check failed"})[row.status] || row.status;
-      const interruption = row.interruptions ? " ? " + row.interruptions + " recorded interruptions" : "";
-      const checked = " ? last check " + new Date(row.last_check * 1000).toLocaleString();
+      const interruption = row.interruptions ? " · " + row.interruptions + " recorded interruptions" : "";
+      const checked = " · last check " + ist(row.last_check * 1000);
       stamps.push(source + " " + status + checked + interruption + ".");
     }
     byId("position-alert-health").textContent = stamps.join(" ");
@@ -1027,7 +1127,7 @@ async function refreshPositionAlerts(showSettings = false) {
         data.monitors.map(row => [row.symbol, row.source, money(row.threshold), row.triggered ? "Triggered" : "Monitoring"]),
         "No open positions are being monitored."),
       table(["Stock", "Source", "Alert price", "Recorded at", "Review"],
-        data.events.map(row => [row.symbol, row.source, money(row.observed_price), new Date(row.triggered_at).toLocaleString(), reviewButton(row, data.review)]),
+        data.events.map(row => [row.symbol, row.source, money(row.observed_price), ist(row.triggered_at), reviewButton(row, data.review)]),
         "No automatic alert events."),
     );
   } catch (error) {
@@ -1066,7 +1166,12 @@ window.addEventListener("hashchange", () => {
 setInterval(() => {
   if (location.hash === "#alerts") void refreshPositionAlerts();
 }, 5000);
-byId("reload").addEventListener("click", loadDashboard);
+byId("reload").addEventListener("click", async function () {
+  this.disabled = true;
+  try { await Promise.all([refreshOverview(true),loadDashboard()]); }
+  finally { setTimeout(()=>{this.disabled=false;},15000); }
+});
+void refreshOverview();
 byId("history-symbol").addEventListener("change", loadHistory);
 byId("history-period").addEventListener("change", loadHistory);
 let demoQuoteLoading = false;
@@ -1074,10 +1179,11 @@ let demoPrices = new Map();
 
 function updateDemoQuoteViews() {
   const chosen = demoPrices.get(byId("demo-feed-symbol").value);
+  if (!chosen) { byId("demo-feed-price").textContent="Tick unavailable"; byId("demo-feed-time").textContent=""; }
   if (chosen) {
     byId("demo-feed-price").textContent = money(chosen.price);
     byId("demo-feed-time").dateTime = chosen.as_of;
-    byId("demo-feed-time").textContent = new Date(chosen.as_of).toLocaleTimeString();
+    byId("demo-feed-time").textContent = ist(chosen.as_of);
   }
 
   if (!byId("alerts").hidden) {
@@ -1089,8 +1195,8 @@ function updateDemoQuoteViews() {
   }
   for (const button of byId("quotes").querySelectorAll("[data-symbol]")) {
     const quote = demoPrices.get(button.dataset.symbol);
-    if (!quote) continue;
     const target = button.querySelector(".quote-price");
+    if (!quote) { target.textContent = "Tick unavailable"; continue; }
     const reference = Number(button.dataset.reference);
     const percentChange = reference > 0 ? (quote.price / reference - 1) * 100 : null;
     target.textContent = money(quote.price);
@@ -1114,7 +1220,9 @@ async function pollDemoFeed() {
       if ((data.events[0]?.id ?? null) !== latestAlertEvents) await loadAlerts(data);
     }
   } catch (error) {
-    byId("demo-feed-price").textContent = error.message;
+    demoPrices.clear();
+    updateDemoQuoteViews();
+    byId("demo-feed-price").textContent = "Synthetic feed unavailable";
   } finally {
     demoQuoteLoading = false;
   }

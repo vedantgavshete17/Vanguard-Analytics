@@ -39,7 +39,7 @@ if PORT and not password:
     raise RuntimeError("Set VANGUARD_DEMO_PASSWORD for hosted deployment")
 if not password and not owner_db:
     password = secrets.token_urlsafe(14)
-    print(f"Local demo sign-in: reviewer / {password}", flush=True)
+    print("Local demo ready. Create a temporary account at /signup.", flush=True)
 
 for key in ("KITE_API_KEY", "KITE_ACCESS_TOKEN", "KITE_USER_ID", "VANGUARD_KITE_CONTROL_TOKEN",
             "VANGUARD_GOOGLE_CLIENT_ID", "VANGUARD_GOOGLE_CLIENT_SECRET", "VANGUARD_GOOGLE_EMAIL",
@@ -49,9 +49,13 @@ os.environ.update(VANGUARD_KITE_LIVE="false",
                   VANGUARD_LOGIN_USERNAME="" if owner_db else "reviewer",
                   VANGUARD_LOGIN_PASSWORD="" if owner_db else password)
 
+# No external inference in the public conference deployment.
+os.environ["VANGUARD_AI_ENABLED"] = "false" if PORT else os.getenv("VANGUARD_AI_ENABLED", "false")
+
 from backend import main
 from backend.database import make_engine
 from backend.kite_stop_loss import evaluate as evaluate_stop_loss
+import market_data
 from market_data import STOCKS, get_stock_quote
 
 
@@ -61,8 +65,20 @@ STARTED_CLOCK = time.monotonic()
 
 
 @lru_cache(maxsize=20)
-def reference_price(symbol):
+def _cached_close(symbol, revision):
     return get_stock_quote(symbol)["price"]
+
+
+def reference_price(symbol):
+    if symbol not in STOCKS:
+        raise ValueError("Unsupported symbol")
+    path = market_data.DATA_DIR / (symbol + ".csv")
+    stat = path.stat()
+    return _cached_close(symbol, (stat.st_ino, stat.st_size, stat.st_mtime_ns))
+
+
+reference_price.cache_clear = _cached_close.cache_clear
+reference_price.cache_info = _cached_close.cache_info
 
 
 def current_tick():
@@ -151,7 +167,13 @@ app.router.lifespan_context = demo_lifespan
 @app.get("/api/demo/quotes")
 def quote_stream():
     tick = current_tick()
-    return [demo_quote(symbol, tick) for symbol in STOCKS]
+    quotes = []
+    for symbol in STOCKS:
+        try:
+            quotes.append(demo_quote(symbol, tick))
+        except (OSError, ValueError):
+            continue
+    return quotes
 
 
 @app.get("/api/demo/quote/{symbol}")

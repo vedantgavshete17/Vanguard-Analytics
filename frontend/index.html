@@ -6,8 +6,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Vanguard Analytics | Conference Demo</title>
   <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg?v=2">
-  <link rel="stylesheet" href="/assets/styles.css?v=va-2">
-  <script src="/assets/app.js?v=briefing-1" defer></script>
+  <link rel="stylesheet" href="/assets/styles.css?v=release-1">
+  <script src="/assets/app.js?v=release-1" defer></script>
   <script src="/assets/briefing.js?v=1" defer></script>
   <script src="/assets/assistant.js?v=4" defer></script>
 </head>
@@ -23,12 +23,13 @@
       </div>
       <nav id="workspace-nav" aria-label="Workspace">
         <div class="drawer-group" aria-label="Analytics">
-          <a href="#market">Market</a>
-          <a href="#screener">Screener</a>
+          <a href="#market">Market overview</a>
+          <a href="#screener">Stock screener</a>
           <a href="#watchlist">Watchlist</a>
-          <a href="#portfolio">My Stocks</a>
-          <a href="#alerts">Alerts</a>
+          <a href="#portfolio">Portfolio &amp; paper trading</a>
+          <a href="#alerts">Risk &amp; alerts</a>
           <a href="#reports">Reports</a>
+          <button id="rag-open" aria-haspopup="dialog">AI Assistant</button>
         </div>
         <div class="drawer-group drawer-account" aria-label="Account">
           <a href="#profile">Profile</a>
@@ -69,7 +70,7 @@
     <details class="demo-guide">
       <summary>Reviewer walkthrough</summary>
       <ol>
-        <li><a href="#market">Market</a> — select TCS and open Model outlook and validation.</li>
+        <li><a href="#market">Market</a> — select TCS and open ML insights · estimate and validation.</li>
         <li><a href="#settings">Settings</a> — save a paper drop percentage to enable monitoring.</li>
         <li><a href="#portfolio">My Stocks</a> — buy one simulated TCS share.</li>
         <li><a href="#alerts">Alerts</a> — verify the holding is monitored. For a separate countdown example, enter reviewer-demo in the simulated Kite panel and arm a TCS alert above 99 with a stop at 95 and a limit at 94.</li>
@@ -95,7 +96,7 @@
       </div>
       <small id="brief-status" role="status"></small>
     </aside>
-    <div class="intro market-overview"><div><h1>NSE market overview</h1><p>Daily prices in INR · Synthetic market data</p></div><button id="reload">Reload cached data</button>
+    <div class="intro market-overview"><div><h1>Market overview</h1><p>20 selected NSE equities · Synthetic daily prices in INR</p></div><button id="reload">Refresh demo data</button>
       <dl id="market-stats" class="market-stats" aria-label="Cached market summary" hidden></dl>
       <figure class="gainers-card" aria-labelledby="gainers-title">
         <figcaption id="gainers-title">Top price gainers</figcaption>
@@ -109,26 +110,28 @@
       </figure>
     </div>
     <section id="market" aria-labelledby="market-title">
-      <div class="section-heading"><h2 id="market-title">Market history</h2>
+      <div id="market-pulse" aria-live="polite"></div>
+      <div class="section-heading"><h2 id="market-title">Stock analysis</h2>
         <div class="controls">
           <label>Symbol<select id="history-symbol" class="symbol"></select></label>
           <label>Period<select id="history-period"><option value="1mo">1 month</option><option value="3mo" selected>3 months</option><option value="6mo">6 months</option><option value="1y">1 year</option><option value="2y">2 years</option><option value="max">All cached</option></select></label>
         </div>
       </div>
       <p id="market-data-context">Loading data source and date…</p>
+      <div id="stock-snapshot" aria-live="polite"></div>
       <div class="market-layout">
         <div class="market-chart">
           <div id="history-view" aria-live="polite">Loading history…</div>
-          <details><summary>Model outlook and validation</summary><div id="model-view" aria-live="polite"></div></details>
+          <details><summary>ML insights · estimate and validation</summary><div id="model-view" aria-live="polite"></div></details>
         </div>
         <aside class="market-quotes" aria-labelledby="quotes-title">
-          <h3 id="quotes-title">NSE quotes</h3><p class="feed-hint">Simulated tick and change from synthetic daily close</p>
+          <h3 id="quotes-title">Search companies</h3><p class="feed-hint">Simulated tick and change from synthetic daily close</p>
           <label class="search-field">Filter quotes<input id="quote-filter" type="search" autocomplete="off" placeholder="Symbol or company"></label>
           <div id="quotes" class="quotes" aria-live="polite">Loading quotes&hellip;</div>
         </aside>
       </div>
     </section>
-    <section hidden id="screener" aria-labelledby="screener-title"><h2 id="screener-title">Technical screener</h2><div class="controls screener-controls">
+    <section hidden id="screener" aria-labelledby="screener-title"><h2 id="screener-title">Technical screener</h2><p>Rule-based points · Trend 25, RSI 25, MACD 20, volume 15, stability 15. Scores are neither ML probabilities nor investment recommendations.</p><div class="controls screener-controls">
         <label>Find a symbol<input id="rank-filter" type="search" autocomplete="off"></label>
         <label>Signal<select id="rank-signal"><option value="">All signals</option></select></label>
         <label>Sort by<select id="rank-sort"><option value="rank">Highest rank</option><option value="symbol">Symbol A–Z</option></select></label>
@@ -141,7 +144,8 @@
     <section hidden id="portfolio" aria-labelledby="portfolio-title">
       <div class="stock-header"><h2 id="portfolio-title">My Stocks</h2><span>Simulated · Cached prices</span></div>
       <div id="position-rows" aria-live="polite">Loading positions…</div>
-      <h3>Practice trading</h3>
+      <details><summary>How to read your portfolio</summary><p>Allocation shows how much of your purchase cost went to each company. Concentration means a large share sits in one holding. Unrealized profit or loss compares the cached close with what you paid. A sale realizes the difference using your oldest shares first.</p></details>
+      <h3>Paper trading</h3>
       <p>Practice buying and selling at the latest cached close. All orders in this demo are simulated.</p>
       <form id="paper-trade-form">
         <input type="hidden" name="request_id">
@@ -160,7 +164,8 @@
       <div id="trade-rows" aria-live="polite">Loading simulated trades…</div>
     </section>
     <section hidden id="alerts" aria-labelledby="alerts-title">
-      <h2 id="alerts-title">Price alerts</h2>
+      <h2 id="alerts-title">Risk assessment &amp; price alerts</h2>
+      <p>A stop-loss watches a price threshold. In this simulation a trigger starts a check or countdown. It cannot place a live order or guarantee a sale price.</p>
       <form id="alert-form"><label>Symbol<select class="symbol" name="symbol" required></select></label><label>Direction<select name="direction"><option value="above">At or above</option><option value="below">At or below</option></select></label><label>Threshold (INR)<input name="threshold" type="number" step="any" required></label><button>Add alert</button><output></output></form>
       <p id="demo-alert-quote">Price alerts check the simulated feed automatically.</p>
       <button id="evaluate">Check alerts now</button>
@@ -313,5 +318,13 @@
     </form>
     <small id="ask-note">Voice may use your browser’s online services. Leave out passwords and account credentials.</small>
   </dialog>
+  <dialog id="rag" aria-labelledby="rag-title">
+    <form method="dialog"><button>Close</button></form>
+    <h2 id="rag-title">Vanguard AI Assistant</h2>
+    <p>Educational only · Synthetic data · Read only · Answers show their response mode</p>
+    <div id="rag-tips"></div><section role="log" id="rag-log"></section>
+    <form id="rag-form"><input required minlength="2" maxlength="500" aria-label="Question" placeholder="Ask a question…" autocomplete="off"><button>Ask</button><button type="reset">New conversation</button></form>
+  </dialog>
+  <script src="/assets/rag.js?v=conversation-1"></script>
 </body>
 </html>
